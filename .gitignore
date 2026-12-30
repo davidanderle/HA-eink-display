@@ -5,5 +5,12 @@ resources
 .vscode/*
 *.old
 lvgl_squareline
-.vscode/settings.json
 .DS_Store
+# Generated from sdkconfig.defaults
+sdkconfig
+sdkconfig.um_pros3*
+managed_components
+dependencies.lock
+.venv
+# Contains the WiFi password
+inc/wifi_secret.h

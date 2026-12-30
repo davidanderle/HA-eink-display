@@ -2,12 +2,13 @@
 #define __IT8951_H__
 
 #include <assert.h>
+#include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
 #define IS_WITHIN_RANGE(x, low, high) ((x) >= (low) && (x) <= (high))
 #define ARRAY_LENGTH(arr) (sizeof(arr) / sizeof(arr[0]))
-#define CEIL_DIV2(x) (((x) + 1) >> 2)
 
 // TODO: Consider storing all the enums as a byte swapped version to save some 
 // clock cycles at transmission 
@@ -234,21 +235,32 @@ typedef struct stIT8951_Handler {
     /// @brief Pointer to the function that sets the nCS GPIO to the required
     /// state.
     void (*set_ncs)(bool state);
-    /// @brief Pointer to the function that waits for the HRDY GPIO to be high
-    void (*wait_hrdy)(void);
+    /// @brief Pointer to the function that waits for the HRDY GPIO to be high.
+    /// Must return false if the IT8951 is not ready within a sensible timeout
+    bool (*wait_hrdy)(void);
+    /// @brief Pointer to a function that blocks for at least the given time
+    void (*delay_ms)(uint32_t ms);
     /// @brief VCOM voltage level in mV. Usually its a negative value. Set to 
     /// INT_MAX if the default VCOM voltage is to be kept. Note that the IT8951
     /// development boards ship with waveforms that are tuned to a specific vcom
     /// voltage. Therefore setting this may mess up the drawn pixels.
     int32_t vcom_mv;
+    /// @brief Set by it8951_init(). True if the controller kept its state since
+    /// the last init, i.e. it was asleep but powered, so its frame buffer still
+    /// matches what the panel shows
+    bool state_retained;
     stIT8951_DeviceInfo_t device_info;
     stRectangle_t panel_area;
 } stIT8951_Handler_t;
 
 bool it8951_init(stIT8951_Handler_t *hdlr);
+bool it8951_sleep(stIT8951_Handler_t *hdlr);
+bool it8951_standby(stIT8951_Handler_t *hdlr);
+bool it8951_wake(stIT8951_Handler_t *hdlr);
+bool it8951_wait_display_idle(stIT8951_Handler_t *hdlr);
 void it8951_pack_pixels(const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const uint8_t *const in_pix, uint16_t *const out_words, /*out*/ uint32_t *word_cnt);
 bool it8951_write_packed_pixels(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const void *const ppixels, const uint32_t count);
-bool it8951_display_area(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t display_mode);
+bool it8951_display_areas(stIT8951_Handler_t *hdlr, const stRectangle_t *const rects, uint32_t count, eIT8951_DisplayMode_t display_mode);
 bool it8951_fill_rect(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t mode, uint8_t colour);
 uint32_t rectangle_get_area(const stRectangle_t *const rect);
 char *rectangle_to_string(const stRectangle_t *const rect, char *buff);

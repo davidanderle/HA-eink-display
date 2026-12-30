@@ -1,15 +1,23 @@
 #include "it8951.h"
+#include "dirty_rects.h"
+#include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "hal/spi_ll.h"
-#include "lvgl.h"
 #include "display.h"
 
+static const char *tag = "DISPLAY";
 static stIT8951_Handler_t it8951_hdlr;
 static spi_device_handle_t spi;
+// Light sleep would miss the edges of HRDY, so it's blocked during an update
+static esp_pm_lock_handle_t pm_lock;
+static bool is_ok = false;
+static bool is_awake = false;
 
 static const gpio_num_t ncs = 34;
 static const gpio_num_t hrdy = 9;
@@ -24,13 +32,6 @@ static const gpio_num_t spi_clk = 36;
     _a < _b ? _a : _b;       \
 })
 
-#define max(a,b)             \
-({                           \
-    __typeof__ (a) _a = (a); \
-    __typeof__ (b) _b = (b); \
-    _a > _b ? _a : _b;       \
-})
-
 // Max DMA transfer byte length on the ESP32-S3 is (1<<18)/8=32768. In a single 
 // transaction, the maximum amount of bytes we may want to tx is a full image at
 // 4bpp: 1872*1404/2. Therefore an SPI queue size of 
@@ -41,7 +42,7 @@ static const gpio_num_t spi_clk = 36;
 static_assert(SPI_MAX_TRANSFER_SIZE*8 == SPI_LL_DMA_MAX_BIT_LEN, "SPI_LL_DMA_MAX_BIT_LEN must be a whole number of bytes");
 static_assert(DISPLAY_UI_H % 4 == 0, "UI height must be a multiple of 4 for the IT8951 x alignment");
 
-static inline bool it8951_transcieve(const void *txdata, void *rxdata, size_t len) {
+static bool it8951_transcieve(const void *txdata, void *rxdata, size_t len) {
     // TODO: Could keep the CS active between transmissions! Would allow lower 
     // power consumption .flags = SPI_TRANS_CS_KEEP_ACTIVE
     // TODO: Is there a speed/power gain by using the .tx_data, .rx_data and 
@@ -64,23 +65,52 @@ static inline bool it8951_transcieve(const void *txdata, void *rxdata, size_t le
     return status;
 }
 
-FORCE_INLINE_ATTR void it8951_set_ncs(bool state) {
+static void it8951_set_ncs(bool state) {
     gpio_set_level(ncs, state);
 }
 
+static void it8951_delay_ms(uint32_t ms) {
+    vTaskDelay(pdMS_TO_TICKS(ms) + 1);
+}
+
 static SemaphoreHandle_t hrdy_semaphore;
-void IRAM_ATTR hrdy_isr(void *arg) {
+static void IRAM_ATTR hrdy_isr(void *arg) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     xSemaphoreGiveFromISR((SemaphoreHandle_t)arg, &xHigherPriorityTaskWoken);
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
-FORCE_INLINE_ATTR void it8951_wait_hrdy(void) {
+// Covers the boot of the IT8951 too
+#define HRDY_TIMEOUT_MS (3000)
+
+static bool it8951_wait_hrdy(void) {
     // The semaphore may hold a stale token from an earlier edge, so re-check the level
     while(gpio_get_level(hrdy) == 0) {
-        // TODO: Using xTaskToNotify may be a quicker option
-        xSemaphoreTake(hrdy_semaphore, portMAX_DELAY);
+        if(xSemaphoreTake(hrdy_semaphore, pdMS_TO_TICKS(HRDY_TIMEOUT_MS)) != pdTRUE) {
+            // The edge may have come right after the level was read
+            if(gpio_get_level(hrdy) != 0) break;
+            ESP_LOGE(tag, "The IT8951 is not ready, check its supply and wiring");
+            return false;
+        }
     }
+    return true;
+}
+
+static void set_awake(bool awake) {
+    if(awake == is_awake) return;
+    is_awake = awake;
+    if(awake) esp_pm_lock_acquire(pm_lock);
+    else      esp_pm_lock_release(pm_lock);
+}
+
+/// @brief Puts the IT8951 to sleep, once the panel has finished refreshing
+static void controller_sleep(void) {
+#if DISPLAY_IDLE_IN_STANDBY
+    is_ok = is_ok && it8951_standby(&it8951_hdlr);
+#else
+    is_ok = is_ok && it8951_sleep(&it8951_hdlr);
+#endif
+    set_awake(false);
 }
 
 // Packed 4bpp copy of the rotated partial buffer that is sent to the IT8951
@@ -110,9 +140,8 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         .bpp = IT8951_COLOR_DEPTH_BPP_4BIT,
         .endianness = IT8951_ENDIANNESS_BIG,
     };
-    // Bounding box of everything written since the last refresh
-    static int32_t x1, y1, x2, y2;
-    static bool dirty = false;
+    // Areas written since the last refresh
+    static dirty_rects_t dirty;
 
     const int32_t w = lv_area_get_width(area);
     const int32_t h = lv_area_get_height(area);
@@ -124,23 +153,22 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         .height = w
     };
 
-    l8_to_rotated_gray4(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8), gray4_buff);
-    it8951_write_packed_pixels(&it8951_hdlr, &img_info, &rect, gray4_buff, (uint32_t)w*h);
-
-    if(!dirty) {
-        x1 = rect.x; y1 = rect.y;
-        x2 = rect.x + rect.width; y2 = rect.y + rect.height;
-        dirty = true;
-    } else {
-        x1 = min(x1, rect.x); y1 = min(y1, rect.y);
-        x2 = max(x2, rect.x + rect.width); y2 = max(y2, rect.y + rect.height);
+    if(is_ok && !is_awake) {
+        set_awake(true);
+        is_ok = it8951_wake(&it8951_hdlr);
+    }
+    if(is_ok) {
+        l8_to_rotated_gray4(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8), gray4_buff);
+        is_ok = it8951_write_packed_pixels(&it8951_hdlr, &img_info, &rect, gray4_buff, (uint32_t)w*h);
+        dirty_rects_add(&dirty, rect);
     }
 
     // Refresh the panel once, after the last chunk of this render cycle
     if(lv_display_flush_is_last(disp)) {
-        const stRectangle_t refresh = { .x = x1, .y = y1, .width = x2 - x1, .height = y2 - y1 };
-        it8951_display_area(&it8951_hdlr, &refresh, IT8951_DISPLAY_MODE_GC16);
-        dirty = false;
+        is_ok = is_ok && it8951_display_areas(&it8951_hdlr, dirty.rects, dirty.count, IT8951_DISPLAY_MODE_GC16);
+        if(is_ok) ESP_LOGI(tag, "Refreshed %lu area(s)", dirty.count);
+        dirty.count = 0;
+        controller_sleep();
     }
 
     lv_display_flush_ready(disp);
@@ -160,7 +188,55 @@ void IRAM_ATTR display_rounder(lv_event_t *e) {
     area->y2 = ((area->y2+4) & ~0b11)-1;
 }
 
-void display_init(void) {
+static bool controller_init(bool force_clear) {
+    set_awake(true);
+    is_ok = it8951_init(&it8951_hdlr);
+    if(is_ok && (it8951_hdlr.panel_area.width != DISPLAY_HOR_RES || it8951_hdlr.panel_area.height != DISPLAY_VER_RES)) {
+        ESP_LOGE(tag, "Unexpected panel size");
+        is_ok = false;
+    }
+    if(force_clear) it8951_hdlr.state_retained = false;
+    if(is_ok && !it8951_hdlr.state_retained) {
+        // It's unknown what the panel shows, so clear it to white
+        is_ok = it8951_fill_rect(&it8951_hdlr, &it8951_hdlr.panel_area, IT8951_DISPLAY_MODE_INIT, 0xF);
+    }
+    controller_sleep();
+    return is_ok;
+}
+
+bool display_init(void) {
+#if DISPLAY_PWR_EN_GPIO >= 0
+    gpio_config(&(gpio_config_t){
+        .pin_bit_mask = (1ULL << DISPLAY_PWR_EN_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+    });
+    gpio_set_level(DISPLAY_PWR_EN_GPIO, true);
+    gpio_hold_dis(DISPLAY_PWR_EN_GPIO);
+    // Keep the pin's state during light sleep
+    gpio_sleep_sel_dis(DISPLAY_PWR_EN_GPIO);
+#endif
+
+    ESP_ERROR_CHECK(esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "display", &pm_lock));
+
+    gpio_config(&(gpio_config_t){
+        .pin_bit_mask = (1ULL << ncs),
+        .mode = GPIO_MODE_OUTPUT,
+    });
+    gpio_set_level(ncs, true);
+    // The level was held during deep sleep, see display_prepare_deep_sleep()
+    gpio_hold_dis(ncs);
+    gpio_sleep_sel_dis(ncs);
+
+    gpio_config(&(gpio_config_t){
+        .pin_bit_mask = (1ULL << hrdy),
+        .mode = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_POSEDGE,
+    });
+    hrdy_semaphore = xSemaphoreCreateBinary();
+    gpio_install_isr_service(0);
+    gpio_isr_handler_add(hrdy, hrdy_isr, (void*)hrdy_semaphore);
+
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &(spi_bus_config_t){
         .miso_io_num = spi_miso,
         .mosi_io_num = spi_mosi,
@@ -180,30 +256,39 @@ void display_init(void) {
         .flags = 0,
     }, &spi));
 
-    gpio_config(&(gpio_config_t){
-        .pin_bit_mask = (1ULL << hrdy),
-        .mode = GPIO_MODE_INPUT,
-        .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .intr_type = GPIO_INTR_POSEDGE,
-    });
-    hrdy_semaphore = xSemaphoreCreateBinary();
-    gpio_install_isr_service(0);
-    gpio_isr_handler_add(hrdy, hrdy_isr, (void*)hrdy_semaphore);
-
-    gpio_config(&(gpio_config_t){
-        .pin_bit_mask = (1ULL << ncs),
-        .mode = GPIO_MODE_DEF_OUTPUT,
-    });
-    gpio_set_level(ncs, true);
-    
     it8951_hdlr = (stIT8951_Handler_t) {
         .spi_transcieve = it8951_transcieve,
         .set_ncs        = it8951_set_ncs,
         .wait_hrdy      = it8951_wait_hrdy,
-        .vcom_mv        = INT_MAX,
+        .delay_ms       = it8951_delay_ms,
+        .vcom_mv        = DISPLAY_VCOM_MV,
     };
-    it8951_init(&it8951_hdlr);
+    return controller_init(false);
+}
 
-    // Clear the display to white
-    it8951_fill_rect(&it8951_hdlr, &it8951_hdlr.panel_area, IT8951_DISPLAY_MODE_INIT, 0xF);
+bool display_recover(void) {
+    ESP_LOGW(tag, "Re-initialising the IT8951");
+    return controller_init(true);
+}
+
+bool display_is_ok(void) {
+    return is_ok;
+}
+
+bool display_is_image_retained(void) {
+    return is_ok && it8951_hdlr.state_retained;
+}
+
+void display_prepare_deep_sleep(void) {
+#if DISPLAY_CUT_POWER_IN_DEEP_SLEEP
+    // Do not back-power the unpowered board through nCS
+    gpio_set_level(ncs, false);
+    gpio_set_level(DISPLAY_PWR_EN_GPIO, false);
+#endif
+#if DISPLAY_PWR_EN_GPIO >= 0
+    gpio_hold_en(DISPLAY_PWR_EN_GPIO);
+#endif
+    // A floating nCS could let noise through as commands
+    gpio_hold_en(ncs);
+    gpio_deep_sleep_hold_en();
 }

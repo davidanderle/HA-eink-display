@@ -1,0 +1,22 @@
+#ifndef MODEL_H
+#define MODEL_H
+
+#include <stdbool.h>
+#include "cJSON.h"
+
+typedef enum {
+    MODEL_INVALID,   // Not a JSON object, ignored
+    MODEL_UNCHANGED,
+    MODEL_UPDATED,
+} model_result_t;
+
+/// @brief Loads the last saved data, or starts empty
+void model_load(const char *path);
+/// @brief Replaces the top-level keys that are present in the message and keeps 
+/// the rest. This way HA only has to send the sections that have changed.
+model_result_t model_merge(const char *json);
+/// @brief Saves the data in a way that a power loss can't corrupt it
+bool model_save(const char *path);
+const cJSON *model_get(void);
+
+#endif

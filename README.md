@@ -1,10 +1,10 @@
-# State of project (26 Aug 2024)
+# State of project (30 Dec 2026)
 - LVGL can render any objects on the E-Ink screen through the IT8951
 - HA ESPHome BLE Proxy ready to send data
 - PC to ProS3 BLE data exchange works
-- BLE Rx data written to SPLIFFS as a JSON
-- LVGL can dinamically display the RX'd BLE data
-- UI draft created on iPad
+- The UI shows the JSON received over an encrypted BLE link. The last data is saved to SPIFFS
+- Only the changed parts of the panel are refreshed
+- The IT8951 sleeps between updates, and the ESP32 light or deep sleeps
 - HACS component is being prepared [here](https://github.com/davidanderle/HA-eink-display-HACS) (no clue what I'm doing): 
 
 # Introduction
@@ -12,12 +12,12 @@ This project contains the necessary BOM and software files to build a Home Assis
 - Next 7 days of calendar events from 2 different calendars
 - Our home's daily energy/water consumtion
 - Real-time commuting time to 2 locations (like work)
-- A QR code for the guest WiFi network
 - Battery status
 - Week number of the year
 - House chores/extra TODOs
 - Daily weather forecast
-- Current weather
+- Today's weather, with an hourly chart of the temperature and precipitation
+- 6 entities of any kind, like thermostat readings or the next bin collection
 - Last refresh time
 - Location of users (Home/Work/Away or other named locations)
 
@@ -45,16 +45,52 @@ ESP32-S3 has a bug where the bootloader is not always entered/exitted on command
 ## To upload the last binary without building
 pio run -t nobuild -t upload
 
+## Build environments
+- `um_pros3`: always connectable, light sleeps in between. For development
+- `um_pros3_battery`: deep sleeps, and advertises for 5s every 15 minutes (60s after a reset). While it's asleep, uploading needs the manual download mode above
+- `native`: runs the hardware independent tests on the PC with `pio test -e native`
+
+ESP-IDF settings are in `sdkconfig.defaults`. Delete the generated `sdkconfig.um_pros3*` files after changing it.
+
+# Sending data
+The message is a JSON object, see [example_ble_data.json](example_ble_data.json). Top-level keys that are left out keep their last value, so it's enough to send what has changed. The calendar starts with yesterday, followed by today, so the sender has to move it on at midnight. The calendar `events`, `steps` and `commute` (minutes) hold one entry per person: the first is shown next to 🎃, the second next to 🐸.
+
+`weather` is about today. `hourly_temperature` (°C, line) and `hourly_precipitation` (mm, bars) hold 24 values from midnight, `null` if missing. HA's hourly forecast starts at the current hour, so the sender has to remember the earlier values. The range and the total are worked out from these, unless `low`, `high` or `precipitation` are sent too. `precipitation_probability` (%) is optional. The bars reach the top at 4 mm/h, or at the wettest hour if that's more.
+
+`entities` holds 6 entries, shown row by row in a 3x2 grid. Both `name` and `value` are text, so include the unit. The columns adapt to the text, and the widest one is truncated if it doesn't all fit.
+
+As a BLE attribute holds 512 bytes at most, the message is sent in frames, described in [transfer.h](lib/transfer/transfer.h). To send one from a PC:
+```
+python3 -m venv .venv
+.venv/bin/python -m pip install bleak
+.venv/bin/python tools/send_json.py example_ble_data.json --this-week
+```
+The first two lines are only needed once.
+
+The device advertises its battery level in [BTHome](https://bthome.io/) format. The packet ID in it changes with each wake-up, which can trigger HA to connect if it has new data.
+
+Pairing is "Just Works", so the link is encrypted but anyone nearby can pair.
+
+# IT8951 power
+| State between updates | Image kept in the IT8951 | Next update |
+|---|---|---|
+| SLEEP (default) | Yes | Only what has changed |
+| STANDBY (`DISPLAY_IDLE_IN_STANDBY=1`) | Yes | Only what has changed |
+| Power cut (`DISPLAY_CUT_POWER_IN_DEEP_SLEEP=1`) | No | Clears and redraws the whole panel |
+
+Set `DISPLAY_PWR_EN_GPIO` to the GPIO of the 5V load switch once there's one. All three are build flags, see [display.h](inc/display.h). GxEPD2's author found that SLEEP draws more than STANDBY, so measure both.
+
 # Special character support
 1. Convert ttf/wooff fonts [here](https://lvgl.io/tools/fontconverter) to LVGL format (see [ext_montserrat_14.c](https://github.com/davidanderle/eink_calendar/blob/espidf/src/ext_montserrat_14.c) as example)
 2. Display uses [Montserrat](https://fonts.google.com/specimen/Montserrat) extended with [Noto emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) as its default font. 
 3. Supported emojies: 0x203C-0x3299 and 🤖🎃😀😁😂🤣😍🥰😘🥺🥚🐸👀🍆🥹😊🙂
-4. The emoji set can easily be extended but it quickly eats up the flash
-5. Check the encoding of characters on [UTF-8 tool](https://www.cogsci.ed.ac.uk/~richard/utf-8.cgi?input=1F970&mode=hex) 
+4. 🎃 was edited by hand in `ext_montserrat_48.c` to a plain pumpkin without a face, so keep it if you regenerate the font
+5. The emoji set can easily be extended but it quickly eats up the flash
+6. Check the encoding of characters on [UTF-8 tool](https://www.cogsci.ed.ac.uk/~richard/utf-8.cgi?input=1F970&mode=hex) 
 
 # Test setup
 Examine BLE and write to characteristics from [WebBluetooth](chrome://bluetooth-internals/#devices)
-[Unity](https://github.com/ThrowTheSwitch/Unity) tests running on the ProS3
+[Unity](https://github.com/ThrowTheSwitch/Unity) tests running on the PC or on the ProS3
 
 # HA Bluetooth proxy
 [ESPHome Bluetooth proxy](https://esphome.io/projects/?type=bluetooth)

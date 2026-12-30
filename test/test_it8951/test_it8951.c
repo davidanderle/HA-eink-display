@@ -1,12 +1,9 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-#include "esp_log.h"
 #include "unity.h"
 #include "it8951.h"
-#include "test_it8951.h"
-
-static const char *tag = "TEST";
 
 // Expose the low-level testee functions from the driver
 extern bool send_command(stIT8951_Handler_t *hdlr, const eIT8951_Command_t cmd);
@@ -32,7 +29,7 @@ static bool mock_spi_transcieve(const void *tx, void *rx, size_t len) {
     _cnt++;
 
     if(!_txdata) {
-        ESP_LOGE(tag, "txdata buffer cannot be NULL");
+        printf("txdata buffer cannot be NULL\n");
         return false;
     } else {
         TEST_ASSERT_FALSE(ncs);
@@ -43,9 +40,9 @@ static bool mock_spi_transcieve(const void *tx, void *rx, size_t len) {
         _txcount += len;
         for(uint32_t i=0; i<len; i++){
             if(rx) {
-                ESP_LOGI(tag, "tx: 0x%02x, rx: 0x%02x", ((uint8_t*)tx)[i], ((uint8_t*)rx)[i]);
+                printf("tx: 0x%02x, rx: 0x%02x\n", ((uint8_t*)tx)[i], ((uint8_t*)rx)[i]);
             } else {
-                ESP_LOGI(tag, "tx: 0x%02x", ((uint8_t*)tx)[i]);
+                printf("tx: 0x%02x\n", ((uint8_t*)tx)[i]);
             }
         }
         return true;
@@ -56,15 +53,21 @@ static inline void mock_set_ncs(bool state) {
     ncs = state;
 }
 
-static inline bool mock_get_hrdy(void) {
-    return true;
+static bool hrdy = true;
+static bool mock_wait_hrdy(void) {
+    return hrdy;
+}
+
+static void mock_delay_ms(uint32_t ms) {
+    (void)ms;
 }
 
 static stIT8951_Handler_t hdlr = {
     .spi_transcieve = mock_spi_transcieve,
     .set_ncs = mock_set_ncs,
     .vcom_mv = INT_MAX,
-    .get_hrdy = mock_get_hrdy,
+    .wait_hrdy = mock_wait_hrdy,
+    .delay_ms = mock_delay_ms,
 };
 
 void setUp(void) {}
@@ -103,11 +106,12 @@ void test_write_data(const uint16_t *const data, int32_t count, uint8_t *expecte
         TEST_ASSERT_TRUE(ncs);
         TEST_ASSERT_TRUE(write_data(&hdlr, data, count));
         TEST_ASSERT_TRUE(ncs);
+        // Nothing is sent, not even the preamble, if there's no data
+        TEST_ASSERT_EQUAL(count == 0 ? 0 : size/2, _cnt);
         TEST_ASSERT_EQUAL_HEX8_ARRAY(expected_tx, _txdata, size);
-        TEST_ASSERT_EQUAL(size/2, _cnt);
         free(_txdata);
     } else {
-        ESP_LOGE(tag, "Insufficient memory!");
+        printf("Insufficient memory!\n");
     }
 }
 void test_write_data_multiple_args(void) {
@@ -117,7 +121,7 @@ void test_write_data_multiple_args(void) {
                     (uint8_t []){0x00, 0x00, 0x7F, 0xFF});
     test_write_data((uint16_t[]){0xFFFF}, 1,
                     (uint8_t []){0x00, 0x00, 0xFF, 0xFF});
-    test_write_data((uint16_t[]){}, 0, (uint8_t[]){});
+    test_write_data((uint16_t[]){0}, 0, (uint8_t[]){0x00, 0x00});
 }
 
 void test_read_data(const int32_t count, uint8_t *expected_tx, uint16_t *expected_rx) {
@@ -129,7 +133,7 @@ void test_read_data(const int32_t count, uint8_t *expected_tx, uint16_t *expecte
         TEST_ASSERT_TRUE(ncs);
         TEST_ASSERT_TRUE(read_data(&hdlr, _rxdata, count));
         TEST_ASSERT_TRUE(ncs);
-        TEST_ASSERT_EQUAL(size/2, _cnt);
+        TEST_ASSERT_EQUAL(count == 0 ? 0 : size/2, _cnt);
         if(count != 0){
             TEST_ASSERT_EQUAL_HEX8_ARRAY(expected_tx, _txdata, size);
             TEST_ASSERT_EQUAL_HEX16_ARRAY(expected_rx, _rxdata, count);
@@ -137,16 +141,28 @@ void test_read_data(const int32_t count, uint8_t *expected_tx, uint16_t *expecte
         free(_txdata);
         free(_rxdata);
     } else {
-        ESP_LOGE(tag, "Insufficient memory!");
+        printf("Insufficient memory!\n");
     }
 }
 void test_read_data_multiple_args(void) {
-    test_read_data(0, (uint8_t[]){}, 
-                      (uint16_t[]){});
+    test_read_data(0, NULL, NULL);
     test_read_data(1, (uint8_t[]){0x10,0x00,0x00,0x00,0x00,0x00}, 
                       (uint16_t[]){0x1234});
     test_read_data(5, (uint8_t[]){0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, 
                       (uint16_t[]){0x1234, 0x0000, 0x7FFF, 0x8000, 0xFFFF});
+}
+
+void test_hrdy_timeout(void) {
+    uint8_t buff[16];
+    _txdata = buff;
+    _txcount = _cnt = 0;
+    hrdy = false;
+    TEST_ASSERT_FALSE(send_command(&hdlr, IT8951_COMMAND_SYS_RUN));
+    TEST_ASSERT_FALSE(write_data(&hdlr, (uint16_t[]){1}, 1));
+    TEST_ASSERT_FALSE(read_data(&hdlr, (uint16_t[1]){0}, 1));
+    TEST_ASSERT_TRUE(ncs);
+    TEST_ASSERT_EQUAL(0, _cnt);
+    hrdy = true;
 }
 
 void test_pack_pixels(eIT8951_ColorDepth_t bpp, stRectangle_t *rect, uint16_t *expected_out, uint32_t count){
@@ -166,13 +182,13 @@ void test_pack_pixels(eIT8951_ColorDepth_t bpp, stRectangle_t *rect, uint16_t *e
         TEST_ASSERT_EQUAL_UINT32(count, cnt);
         TEST_ASSERT_EQUAL_HEX16_ARRAY(expected_out, packed_pixels, count);
         if(count == 1)
-            ESP_LOGI(tag, "%x", packed_pixels[0]);
+            printf("%x\n", packed_pixels[0]);
         else if(count == 2)
-            ESP_LOGI(tag, "%x,%x", packed_pixels[0], packed_pixels[1]);
+            printf("%x,%x\n", packed_pixels[0], packed_pixels[1]);
         else if(count == 4)
-            ESP_LOGI(tag, "%x,%x,%x,%x", packed_pixels[0], packed_pixels[1],packed_pixels[2], packed_pixels[3]);
+            printf("%x,%x,%x,%x\n", packed_pixels[0], packed_pixels[1],packed_pixels[2], packed_pixels[3]);
     } else {
-        ESP_LOGE(tag, "Insufficient memory!");
+        printf("Insufficient memory!\n");
     }
     free(in_pixels);
     free(packed_pixels);
@@ -204,14 +220,24 @@ void test_pack_pixels_multiple_args(void) {
     test_pack_pixels(IT8951_COLOR_DEPTH_BPP_4BIT, &(stRectangle_t){4, 3, 2, 2}, (uint16_t[]){0x00FF, 0x00FF}, 2);
 }
 
-// This is required for the ESP-IDF framework
-void app_main() {
+static int run_tests(void) {
     UNITY_BEGIN();
 
     RUN_TEST(test_send_command_multiple_args);
     RUN_TEST(test_write_data_multiple_args);
     RUN_TEST(test_read_data_multiple_args);
-    //RUN_TEST(test_pack_pixels_multiple_args);
+    RUN_TEST(test_hrdy_timeout);
+    RUN_TEST(test_pack_pixels_multiple_args);
 
-    UNITY_END();
+    return UNITY_END();
 }
+
+#ifdef ESP_PLATFORM
+void app_main(void) {
+    run_tests();
+}
+#else
+int main(void) {
+    return run_tests();
+}
+#endif

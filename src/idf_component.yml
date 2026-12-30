@@ -1,0 +1,3 @@
+dependencies:
+  # No longer part of ESP-IDF since v6.0
+  espressif/cjson: "^1.7.19"

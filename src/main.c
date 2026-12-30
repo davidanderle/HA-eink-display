@@ -1,22 +1,21 @@
-#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_pm.h"
+#include "esp_sleep.h"
+#include "esp_spiffs.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
-#include "driver/gpio.h"
-#include "ble.h"
-#include "battery.h"
-#include "esp_log.h"
 #include "lvgl.h"
+#include "battery.h"
+#include "ble.h"
 #include "display.h"
+#include "model.h"
 #include "ui.h"
-#include "it8951.h"
-#include "esp_spiffs.h"
-
-// TODO: Put these in a project.h or something...
-const char *const json_path = "/spiffs/ui_data.json";
-volatile bool is_json_modified = false;
-// Mutex for protecting file access
-SemaphoreHandle_t file_mutex;
 
 // TODO: Using TinyUSB, an USB mass storage device should be implemented to
 // store json files that are displayed on the UI. This setup is rather involved.
@@ -28,83 +27,201 @@ SemaphoreHandle_t file_mutex;
 // Try to set ESP_CONSOLE_USB_SERIAL_JTAG in the menuconfig (prevents USB mass 
 // storage from working) and set init state of RTS/DTS to 0 at upload
 // TODO: I should reduce the SPIFFS size to allow more flash space for UI elems
-// TODO: Although the label's dynamic text update over BLE works, it leaves a 
-// weird artefact on the display
+// TODO: Could merge the ext_montserrat_14 and the lv_montserrat_14 (to get the
+// extra icon glyps) to save some flash
+
+// 0: Always connectable, light sleeps in between
+// 1: Deep sleeps, and wakes up periodically to ask HA for new data
+#ifndef APP_DEEP_SLEEP
+#define APP_DEEP_SLEEP 0
+#endif
+
+#define WAKEUP_PERIOD_US     (15*60*1000000ULL)
+// How long to advertise for after waking up. HA has to connect in this window
+#define ADV_WINDOW_MS        (5*1000)
+// After a reset, leave more time to pair
+#define ADV_WINDOW_RESET_MS  (60*1000)
+// Limit on the total awake time, in case HA doesn't disconnect
+#define MAX_AWAKE_MS         (120*1000)
+#define ADV_INTERVAL_MS      (APP_DEEP_SLEEP ? 100 : 250)
+
+#define BATTERY_PERIOD_MS    (60*1000)
+// The battery's ADC reading is noisy, so don't refresh the panel for less
+#define BATTERY_STEP_PERCENT (5)
+
+#define UI_TASK_STACK_SIZE   (16*1024)
+
+static const char *tag = "main";
+static const char *const json_path = "/spiffs/ui_data.json";
+static lv_display_t *disp;
+// Charge on the screen. It has to survive the deep sleep, just like the image
+static RTC_DATA_ATTR uint8_t shown_battery;
 
 static uint32_t lv_tick_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-#define UI_TASK_STACK_SIZE (16*1024)
-#define BATTERY_PERIOD_MS  (60*1000)
+static void show_battery(uint8_t percent) {
+    if(abs(percent - shown_battery) >= BATTERY_STEP_PERCENT) {
+        shown_battery = percent;
+        ui_set_battery(percent);
+    }
+}
 
-// LVGL's rendering needs far more stack than the default main task provides, so
-// everything LVGL related runs in a dedicated task.
-static void ui_task(void *arg) {
-    ESP_UNUSED(arg);
+/// @brief Draws what has changed and refreshes those parts of the panel
+static void render(void) {
+    lv_refr_now(disp);
+    if(!display_is_ok() && display_recover()) {
+        // The panel has been cleared, so redraw everything
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(disp);
+    }
+    if(!display_is_ok()) ESP_LOGE(tag, "Failed to update the display");
+}
+
+static void discard_flush(lv_display_t *d, const lv_area_t *area, uint8_t *px_map) {
+    lv_display_flush_ready(d);
+}
+
+static void ui_start(uint8_t battery) {
     // 1872x1404 E-Ink VB3300-KCA 4bpp display, mounted in portrait. LVGL 
     // renders in L8 into two ping-pong buffers, each a 1/2 frame. Before 
     // sending the image to the controller display_flush() reduces it to 4bpp 
     // and rotates it. ~2.6MB buffer in SPIRAM
     EXT_RAM_BSS_ATTR static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE] __attribute__((aligned(64)));
 
+    display_init();
+
     lv_init();
     lv_tick_set_cb(lv_tick_ms);
-    // Create the display and attach the displaying function
-    lv_display_t *disp = lv_display_create(DISPLAY_UI_W, DISPLAY_UI_H);
+    disp = lv_display_create(DISPLAY_UI_W, DISPLAY_UI_H);
     // display_flush() expects L8
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_L8);
-    lv_display_set_flush_cb(disp, display_flush);
     lv_display_add_event_cb(disp, display_rounder, LV_EVENT_INVALIDATE_AREA, NULL);
     lv_display_set_buffers(disp, draw_buff[0], draw_buff[1], sizeof(draw_buff[0]), LV_DISPLAY_RENDER_MODE_PARTIAL);
-    // Create the UI
+    // A new display is entirely invalid. Get rid of that with a blank frame that's
+    // not sent to the panel
+    lv_display_set_flush_cb(disp, discard_flush);
+    lv_refr_now(disp);
+    lv_display_set_flush_cb(disp, display_flush);
+
+    // If the panel already shows the saved data, just rebuild the widgets without
+    // drawing them, so that the next render() only refreshes what's new
+    const bool retained = display_is_image_retained() && esp_reset_reason() == ESP_RST_DEEPSLEEP;
+    if(!retained) shown_battery = battery;
+    lv_display_enable_invalidation(disp, false);
     ui_init();
+    ui_apply(model_get());
+    ui_set_battery(shown_battery);
+    lv_obj_update_layout(lv_screen_active());
+    lv_display_enable_invalidation(disp, true);
 
-    TickType_t last_battery_check = xTaskGetTickCount();
-    ui_set_battery(battery_get_percent());
+    if(!retained) {
+        lv_obj_invalidate(lv_screen_active());
+        render();
+    }
+}
 
-    // Enter a 10ms background loop (this is not required if the setup is complete)
+// First day of the calendar (yesterday), or an empty string
+static void get_first_day(char *out, size_t len) {
+    const cJSON *calendar = cJSON_GetArrayItem(cJSON_GetObjectItem(model_get(), "calendars"), 0);
+    const cJSON *day = cJSON_GetArrayItem(cJSON_GetObjectItem(calendar, "days"), 0);
+    const char *date = cJSON_GetStringValue(cJSON_GetObjectItem(day, "date"));
+    strlcpy(out, date ? date : "", len);
+}
+
+static void handle_message(const char *msg, uint8_t battery) {
+    char before[16], after[16];
+    get_first_day(before, sizeof(before));
+    const model_result_t result = model_merge(msg);
+    get_first_day(after, sizeof(after));
+
+    if(result == MODEL_INVALID) ESP_LOGE(tag, "The message is not a JSON object");
+    if(result != MODEL_UPDATED) return;
+
+    ui_apply(model_get());
+    show_battery(battery);
+    // Partial updates leave faint ghosts behind, so refresh everything daily
+    if(strcmp(before, after) != 0) lv_obj_invalidate(lv_screen_active());
+    // Save first: after a reset the panel is redrawn from the file
+    if(!model_save(json_path)) ESP_LOGE(tag, "Failed to save the data");
+    render();
+}
+
+static void deep_sleep(void) {
+    ESP_LOGI(tag, "Entering deep sleep");
+    ble_deinit();
+    display_prepare_deep_sleep();
+    esp_sleep_enable_timer_wakeup(WAKEUP_PERIOD_US);
+    esp_deep_sleep_start();
+}
+
+// LVGL's rendering needs far more stack than the default main task provides, so
+// everything LVGL related runs in a dedicated task.
+static void ui_task(void *arg) {
+    QueueHandle_t rx_queue = arg;
+    uint8_t battery = battery_get_percent();
+    const bool from_deep_sleep = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+    bool ui_started = false;
+
+    // After a deep sleep the panel still shows the last data, so there's no need
+    // to start the UI until there's something new to show
+    if(!from_deep_sleep) {
+        ui_start(battery);
+        ui_started = true;
+    }
+
+    const uint32_t start = lv_tick_ms();
+    const uint32_t window = from_deep_sleep ? ADV_WINDOW_MS : ADV_WINDOW_RESET_MS;
     while(true) {
-        // TODO: Sleep management https://docs.lvgl.io/master/porting/sleep.html
-        vTaskDelay(pdMS_TO_TICKS(10));
-        // All UI operations must be called from the thread this funciton is 
-        // periodically called from.
-        lv_timer_handler();
+        char *msg;
+        if(xQueueReceive(rx_queue, &msg, pdMS_TO_TICKS(APP_DEEP_SLEEP ? 100 : BATTERY_PERIOD_MS))) {
+            if(!ui_started) {
+                ui_start(battery);
+                ui_started = true;
+            }
+            handle_message(msg, battery);
+            free(msg);
+        } else if(!APP_DEEP_SLEEP) {
+            battery = battery_get_percent();
+            ble_set_battery_level(battery);
+            show_battery(battery);
+            render();
+        }
 
-        ui_update(NULL);
-
-        if(xTaskGetTickCount() - last_battery_check >= pdMS_TO_TICKS(BATTERY_PERIOD_MS)) {
-            last_battery_check = xTaskGetTickCount();
-            const uint8_t percent = battery_get_percent();
-            ui_set_battery(percent);
-            ble_set_battery_level(percent);
+        const uint32_t awake = lv_tick_ms() - start;
+        if(APP_DEEP_SLEEP && uxQueueMessagesWaiting(rx_queue) == 0 &&
+           ((awake > window && !ble_is_connected()) || awake > MAX_AWAKE_MS)) {
+            deep_sleep();
         }
     }
 }
 
-// TODO: Could merge the ext_montserrat_14 and the lv_montserrat_14 (to get the
-// extra icon glyps) to save some flash
 void app_main(void) {
-    ESP_LOGI("HA-EINK", "Starting HA E-Ink display...");
+    ESP_LOGI(tag, "Starting HA E-Ink display...");
+
+    // Light sleep automatically whenever all the tasks are idle
+    ESP_ERROR_CHECK(esp_pm_configure(&(esp_pm_config_t) {
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .min_freq_mhz = 40,
+        .light_sleep_enable = true,
+    }));
     
-    // Initialize SPIFFS (Serial Peripheral Interface Flash File System). Used
-    // to store the JSON file that the UI loads. The file is updated thru BLE
-    esp_vfs_spiffs_register(&(esp_vfs_spiffs_conf_t) {
+    // SPI Flash File System. Stores the data shown on the UI, received thru BLE
+    esp_err_t err = esp_vfs_spiffs_register(&(esp_vfs_spiffs_conf_t) {
       .base_path = "/spiffs",
       .partition_label = NULL,
       .max_files = 1,
       .format_if_mount_failed = true
     });
-    file_mutex = xSemaphoreCreateMutex();
-    if(file_mutex == NULL){
-        ESP_LOGE("main", "Failed to create mutex");
-    }
+    if(err != ESP_OK) ESP_LOGE(tag, "Failed to mount SPIFFS: %s", esp_err_to_name(err));
+    model_load(json_path);
 
     battery_init();
-    ble_init();
-    display_init();
+    QueueHandle_t rx_queue = xQueueCreate(4, sizeof(char*));
+    ble_init(rx_queue, ADV_INTERVAL_MS, battery_get_percent());
 
-    if(xTaskCreate(ui_task, "ui", UI_TASK_STACK_SIZE, NULL, 5, NULL) != pdPASS) {
-        ESP_LOGE("main", "Failed to create the UI task");
+    if(rx_queue == NULL || xTaskCreate(ui_task, "ui", UI_TASK_STACK_SIZE, rx_queue, 5, NULL) != pdPASS) {
+        ESP_LOGE(tag, "Failed to create the UI task");
     }
 }

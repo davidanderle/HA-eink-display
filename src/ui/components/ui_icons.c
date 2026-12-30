@@ -49,6 +49,15 @@ static void sun(lv_layer_t * layer, float cx, float cy, float s, int32_t lw) {
     }
 }
 
+// Fills the bottom part of the s x s box
+static void cloud(lv_layer_t * layer, float x, float y, float s) {
+    const lv_color_t ink = ICON_COLOR;
+    circle(layer, x + s * 0.24f, y + s * 0.62f, s * 0.18f, 0, ink, true);
+    circle(layer, x + s * 0.48f, y + s * 0.46f, s * 0.26f, 0, ink, true);
+    circle(layer, x + s * 0.76f, y + s * 0.62f, s * 0.18f, 0, ink, true);
+    line(layer, (int32_t)(s * 0.2f), x + s * 0.24f, y + s * 0.70f, x + s * 0.76f, y + s * 0.70f);
+}
+
 static void icon_draw_cb(lv_event_t * e) {
     lv_obj_t * obj = lv_event_get_target_obj(e);
     lv_layer_t * layer = lv_event_get_layer(e);
@@ -69,6 +78,16 @@ static void icon_draw_cb(lv_event_t * e) {
         circle(layer, x + s * 0.58f, y + s * 0.62f, s * 0.20f, 0, ink, true);
         circle(layer, x + s * 0.78f, y + s * 0.74f, s * 0.13f, 0, ink, true);
         line(layer, (int32_t)(s * 0.13f), x + s * 0.40f, y + s * 0.82f, x + s * 0.78f, y + s * 0.82f);
+        break;
+    case UI_ICON_CLOUD:
+        cloud(layer, x, y, s);
+        break;
+    case UI_ICON_RAIN:
+        cloud(layer, x + s * 0.1f, y - s * 0.12f, s * 0.8f);
+        for(int i = 0; i < 3; i++) {
+            const float dx = x + s * (0.32f + 0.2f * i);
+            line(layer, lw, dx, y + s * 0.68f, dx - s * 0.08f, y + s * 0.88f);
+        }
         break;
     case UI_ICON_HOUSE:
         line(layer, lw, x + s * 0.12f, y + s * 0.48f, x + s * 0.5f, y + s * 0.14f);

@@ -1,12 +1,13 @@
 {
-  "timestamp": "1724685735",
-  "week_number": 35,
+  "timestamp": 1798647720,
+  "updated": "16:22",
+  "week_number": 53,
   "calendars": [
     {
       "days": [
         {
-          "date": "2024-08-25",
-          "name": "Sun",
+          "date": "2026-12-29",
+          "name": "Tue",
           "condition": "sun_cloud",
           "temperature": 21,
           "events": [
@@ -20,8 +21,8 @@
           ]
         },
         {
-          "date": "2024-08-26",
-          "name": "Mon",
+          "date": "2026-12-30",
+          "name": "Wed",
           "condition": "rain",
           "temperature": 18,
           "events": [
@@ -32,10 +33,10 @@
           ]
         },
         {
-          "date": "2024-08-27",
-          "name": "Tue",
+          "date": "2026-12-31",
+          "name": "Thu",
           "condition": "cloud",
-          "temperature": "20",
+          "temperature": 20,
           "events": [
             [],
             [
@@ -45,55 +46,55 @@
           ]
         },
         {
-          "date": "2024-08-28",
-          "name": "Wed",
-          "condition": "cloud",
-          "temperature": "20",
-          "events": [
-            [],
-            []
-          ]
-        },
-        {
-          "date": "2024-08-29",
-          "name": "Thu",
-          "condition": "cloud",
-          "temperature": "20",
-          "events": [
-            [],
-            []
-          ]
-        },
-        {
-          "date": "2024-08-30",
+          "date": "2027-01-01",
           "name": "Fri",
           "condition": "cloud",
-          "temperature": "20",
+          "temperature": 20,
           "events": [
             [],
             []
           ]
         },
         {
-          "date": "2024-08-31",
+          "date": "2027-01-02",
           "name": "Sat",
           "condition": "cloud",
-          "temperature": "20",
+          "temperature": 20,
+          "events": [
+            [],
+            []
+          ]
+        },
+        {
+          "date": "2027-01-03",
+          "name": "Sun",
+          "condition": "cloud",
+          "temperature": 20,
+          "events": [
+            [],
+            []
+          ]
+        },
+        {
+          "date": "2027-01-04",
+          "name": "Mon",
+          "condition": "cloud",
+          "temperature": 20,
           "events": [
             [],
             [
-              {"start":"00:00", "end":"23:59", "title":"🎃", "day_span": 0, "is_all_day": 1}
+              {"start":"00:00", "end":"23:59", "title":"Holiday", "day_span": 0, "is_all_day": 1}
             ]
           ]
         },
         {
-          "date": "2024-09-01",
-          "name": "Sun",
+          "date": "2027-01-05",
+          "name": "Tue",
           "condition": "cloud",
-          "temperature": "20",
+          "temperature": 20,
           "events": [
             [
-              {"start":"00:00", "end":"23:59", "title":"🐸", "day_span": 0, "is_all_day": 1}
+              {"start":"00:00", "end":"23:59", "title":"Birthday", "day_span": 0, "is_all_day": 1}
             ],
             []
           ]
@@ -104,7 +105,7 @@
   "consumption": {
     "water": 206,
     "heating": 2,
-    "electrity": {
+    "electricity": {
       "total": 3.4,
       "import": 0.9,
       "export": 7.9,
@@ -119,9 +120,20 @@
     {"time": 11},
     {"time": 13}
   ],
-  "tasks": [
-    {"task1": "task1"},
-    {"task2": "task2"},
-    {"task3": "task3"}
+  "tasks": ["task1", "task2", "task3"],
+  "weather": {
+    "condition": "rain",
+    "precipitation_probability": 80,
+    "hourly_temperature": [12, 11.6, 11.2, 11, 10.8, 10.9, 11.4, 12.3, 13.5, 14.8, 16, 17, 17.6, 18, 17.8, 17.1, 16.2, 15.4, 14.9, 14.3, 13.8, 13.2, 12.7, 12.3],
+    "hourly_precipitation": [0, 0, 0, 0, 0, 0.2, 0.6, 1.1, 0.8, 0.3, 0, 0, 0, 0, 0.4, 1.6, 2.9, 2.2, 1, 0.4, 0, 0, 0, 0]
+  },
+  "steps": [2500, 2700],
+  "entities": [
+    {"name": "Downstairs", "value": "20.5°C"},
+    {"name": "Bedroom", "value": "18.9°C"},
+    {"name": "Bins Fri 1 Jan", "value": "Green"},
+    {"name": "Study", "value": "21.2°C"},
+    {"name": "Guest Bedroom", "value": "17.4°C"},
+    {"name": "Awning", "value": "Closed"}
   ]
 }

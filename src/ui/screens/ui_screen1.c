@@ -12,6 +12,9 @@
 #define ROW2_Y      (372)
 #define ROW2_H      (186)
 #define DIVIDER2_Y  (578)
+#define ENTITY_PAD  (18)
+#define ENTITY_MIN_GAP (10)
+#define ENTITY_DIVIDER_W (4)
 #define CAL_Y       (598)
 #define CAL_ROW_H   (136)
 #define CAL_PITCH   (146)
@@ -19,6 +22,12 @@
 #define CAL_COL2_W  (134)
 #define CAL_EVENTS_X (CAL_COL1_W + CAL_COL2_W + 16)
 #define CHIP_H      (56)
+#define PERSON_W    (76)
+#define CHIP_GAP    (16)
+#define CHIP_PAD    (22)
+#define LANE_W      (CONTENT_W - CAL_EVENTS_X - 20 - PERSON_W)
+// All the chips fit in a line, even if all the titles are long
+#define CHIP_TEXT_W ((LANE_W - (UI_CHIPS - 1)*CHIP_GAP)/UI_CHIPS - 2*CHIP_PAD)
 #define BAR_Y       (CAL_Y + UI_DAYS*CAL_PITCH + 20)
 #define BAR_H       (56)
 
@@ -26,18 +35,29 @@
 #define GREY_LIGHT  (0xEE)
 #define GREY_DARK   (0xDD)
 #define GREY_CHIP   (0xAA)
-#define GREY_PILL   (0x99)
 #define GREY_LINE   (0x80)
 
 lv_obj_t * ui_screen_main;
-lv_obj_t * ui_label_message;
 
+static lv_obj_t * message_label;
 static lv_obj_t * battery_fill;
 static lv_obj_t * weather_icon;
+static lv_obj_t * weather_range;
+static lv_obj_t * weather_rain;
+static const char * const person_icon[UI_PERSONS] = UI_PERSON_ICONS;
 static lv_obj_t * steps_label[UI_PERSONS];
+static lv_obj_t * commute_label[UI_PERSONS];
 static lv_obj_t * chore_label[UI_CHORES];
 static lv_obj_t * energy_label[UI_ENERGY_COUNT];
-static lv_obj_t * room_marker[UI_PLAN_ROOMS];
+
+// Generic grid: a title (entity) and its value in each cell
+static struct {
+    lv_obj_t * name;
+    lv_obj_t * value;
+    int32_t text_w; // Of the wider one, without truncation
+} entity[UI_ENTITIES];
+static lv_obj_t * entity_divider[UI_ENTITY_COLS - 1];
+static int32_t entity_card_w;
 
 static struct {
     lv_obj_t * icon;
@@ -47,6 +67,20 @@ static struct {
     lv_obj_t * chip[UI_PERSONS][UI_CHIPS];
     lv_obj_t * chip_label[UI_PERSONS][UI_CHIPS];
 } day[UI_DAYS];
+
+// LVGL redraws a label even if its text stays the same. On an e-ink panel that's a
+// needless refresh, so compare with a hash of the last text (LVGL overwrites the 
+// end of the original with dots if it's too long).
+// Returns true if it has changed.
+static bool set_text(lv_obj_t * l, const char * text) {
+    if(text == NULL) text = "";
+    uintptr_t hash = 2166136261u; // FNV-1a
+    for(const char * c = text; *c; c++) hash = (uint32_t)((hash ^ (uint8_t)*c) * 16777619u);
+    if((uintptr_t)lv_obj_get_user_data(l) == hash) return false;
+    lv_obj_set_user_data(l, (void *)hash);
+    lv_label_set_text(l, text);
+    return true;
+}
 
 static lv_obj_t * box(lv_obj_t * parent, int32_t x, int32_t y, int32_t w, int32_t h, uint8_t grey, int32_t radius) {
     lv_obj_t * o = lv_obj_create(parent);
@@ -69,6 +103,7 @@ static lv_obj_t * transparent_box(lv_obj_t * parent, int32_t x, int32_t y, int32
 
 static lv_obj_t * label(lv_obj_t * parent, const lv_font_t * font, int32_t x, int32_t y, int32_t w, lv_text_align_t align) {
     lv_obj_t * l = lv_label_create(parent);
+    lv_label_set_text(l, "");
     lv_obj_set_pos(l, x, y);
     lv_obj_set_width(l, w);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
@@ -76,6 +111,11 @@ static lv_obj_t * label(lv_obj_t * parent, const lv_font_t * font, int32_t x, in
     lv_obj_set_style_text_color(l, lv_color_black(), 0);
     lv_obj_set_style_text_align(l, align, 0);
     return l;
+}
+
+// Without a fixed height, a long text wraps instead of ending in dots
+static void single_line(lv_obj_t * l, const lv_font_t * font) {
+    lv_obj_set_height(l, lv_font_get_line_height(font));
 }
 
 static void outline(lv_obj_t * o, int32_t width, int32_t radius) {
@@ -89,31 +129,39 @@ static lv_obj_t * card(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t grey)
     return box(ui_screen_main, x, y, w, h, grey, CARD_RADIUS);
 }
 
-static void titled_card_header(lv_obj_t * card, const char * title, int32_t y_line) {
-    if(title) {
-        lv_obj_t * t = label(card, UI_FONT_LARGE, 0, 6, lv_obj_get_width(card), LV_TEXT_ALIGN_CENTER);
-        lv_label_set_text(t, title);
-    }
+static void titled_card_header(lv_obj_t * card, const char * title, const lv_font_t * font, int32_t y_line) {
+    lv_obj_update_layout(card); // The width is 0 until then
+    lv_obj_t * t = label(card, font, 0, 6, lv_obj_get_width(card), LV_TEXT_ALIGN_CENTER);
+    lv_label_set_text(t, title);
     box(card, 24, y_line, lv_obj_get_width(card) - 48, 6, GREY_LINE, 3);
 }
 
-static void build_floor_plan(void) {
+// Today's weather: temperature range, precipitation and an hourly chart of both
+static void build_weather(void) {
     lv_obj_t * c = card(MARGIN, ROW1_Y, 388, ROW1_H, GREY_LIGHT);
-    lv_obj_t * frame = transparent_box(c, 28, 24, 332, 264);
-    outline(frame, 6, 0);
-    static const lv_point_t pos[UI_PLAN_ROOMS] = { {24, 24}, {236, 24}, {24, 180}, {236, 196} };
-    for(int i = 0; i < UI_PLAN_ROOMS; i++) {
-        lv_obj_t * m = transparent_box(frame, pos[i].x, pos[i].y, 52, 52);
-        outline(m, 5, 8);
-        room_marker[i] = m;
+    weather_icon = ui_icon_create(c, UI_ICON_NONE, 88);
+    lv_obj_set_pos(weather_icon, 16, 12);
+    weather_range = label(c, UI_FONT_LARGE, 116, 6, 268, LV_TEXT_ALIGN_LEFT);
+    single_line(weather_range, UI_FONT_LARGE);
+    lv_obj_set_pos(ui_icon_create(c, UI_ICON_DROP, 36), 112, 66);
+    weather_rain = label(c, UI_FONT_MEDIUM, 154, 70, 230, LV_TEXT_ALIGN_LEFT);
+    single_line(weather_rain, UI_FONT_MEDIUM);
+
+    const int32_t pitch = 14, w = UI_HOURS*pitch, x = (388 - w)/2, y = 114, h = 156;
+    for(int hour = 6; hour < UI_HOURS; hour += 6) box(c, x + hour*pitch - 1, y, 2, h, 0xBB, 0);
+    lv_obj_set_pos(ui_day_chart_create(c, w, h), x, y);
+    for(int hour = 0; hour <= UI_HOURS; hour += 6) {
+        lv_obj_t * l = label(c, UI_FONT_MEDIUM, x + hour*pitch - 25, y + h + 6, 50, LV_TEXT_ALIGN_CENTER);
+        lv_label_set_text_fmt(l, "%d", hour);
     }
 }
 
 static void build_chores(void) {
     lv_obj_t * c = card(MARGIN + 388 + GAP, ROW1_Y, 540, ROW1_H, GREY_DARK);
-    titled_card_header(c, "Chores", 74);
+    titled_card_header(c, "Chores", UI_FONT_LARGE, 74);
     for(int i = 0; i < UI_CHORES; i++) {
         chore_label[i] = label(c, UI_FONT_LARGE, 28, 90 + i*64, 484, LV_TEXT_ALIGN_LEFT);
+        single_line(chore_label[i], UI_FONT_LARGE);
     }
 }
 
@@ -123,12 +171,12 @@ static void build_energy(void) {
     const int32_t N = 80;       // node diameter
     const int32_t cx = 194, cy = 156;
     // Node centres: solar (top), grid (left), heat (right), water (bottom)
-    static const lv_point_t off[UI_ENERGY_COUNT] = { {0, -108}, {-136, 0}, {136, 0}, {0, 108} };
+    static const lv_point_t off[UI_ENERGY_COUNT] = { {0, -108}, {-124, 0}, {124, 0}, {0, 108} };
     static const ui_icon_t icons[UI_ENERGY_COUNT] = { UI_ICON_SUN, UI_ICON_BOLT, UI_ICON_FLAME, UI_ICON_DROP };
 
     // Connectors first, so that they sit behind the nodes
     box(c, cx - 2, cy - 108, 4, 216, GREY_LINE, 0);
-    box(c, cx - 136, cy - 2, 272, 4, GREY_LINE, 0);
+    box(c, cx - 124, cy - 2, 248, 4, GREY_LINE, 0);
 
     lv_obj_t * center = box(c, cx - N/2, cy - N/2, N, N, 0xFF, LV_RADIUS_CIRCLE);
     outline(center, 5, LV_RADIUS_CIRCLE);
@@ -147,38 +195,90 @@ static void build_energy(void) {
         // Top and bottom values sit next to the node, left and right ones below
         const bool vertical = (i == UI_ENERGY_SOLAR || i == UI_ENERGY_WATER);
         energy_label[i] = vertical ?
-            label(c, UI_FONT_SMALL, nx + N + 12, ny + N/2 - 10, 120, LV_TEXT_ALIGN_LEFT) :
-            label(c, UI_FONT_SMALL, nx - 6, ny + N + 8, N + 12, LV_TEXT_ALIGN_CENTER);
+            label(c, UI_FONT_MEDIUM, nx + N + 10, ny + N/2 - 16, 142, LV_TEXT_ALIGN_LEFT) :
+            label(c, UI_FONT_MEDIUM, i == UI_ENERGY_GRID ? 4 : 238, ny + N + 4, 146, LV_TEXT_ALIGN_CENTER);
+    }
+}
+
+// Card with a title and a value for each person
+static void build_person_card(int32_t x, int32_t w, const char * title, lv_obj_t ** out_labels) {
+    lv_obj_t * c = card(x, ROW2_Y, w, ROW2_H, GREY_DARK);
+    titled_card_header(c, title, UI_FONT_MEDIUM, 44);
+    for(int i = 0; i < UI_PERSONS; i++) {
+        const int32_t y = 54 + i*64;
+        lv_obj_t * icon = label(c, UI_FONT_LARGE, 24, y, PERSON_W, LV_TEXT_ALIGN_LEFT);
+        lv_label_set_text_static(icon, person_icon[i]);
+        out_labels[i] = label(c, UI_FONT_LARGE, 24 + PERSON_W, y, w - PERSON_W - 32, LV_TEXT_ALIGN_LEFT);
+        single_line(out_labels[i], UI_FONT_LARGE);
+    }
+}
+
+// Makes each column as wide as its text, and spreads the remaining space evenly
+// around the dividers. If the text doesn't fit, the widest column is truncated.
+static void layout_entities(void) {
+    const int32_t avail = entity_card_w - 2*ENTITY_PAD - (UI_ENTITY_COLS - 1)*(ENTITY_DIVIDER_W + 2*ENTITY_MIN_GAP);
+    int32_t col_w[UI_ENTITY_COLS] = { 0 }, total = 0;
+    for(int i = 0; i < UI_ENTITIES; i++) {
+        const int c = i % UI_ENTITY_COLS;
+        col_w[c] = LV_MAX(col_w[c], entity[i].text_w);
+    }
+    for(int c = 0; c < UI_ENTITY_COLS; c++) {
+        col_w[c] = LV_MIN(col_w[c], avail);
+        total += col_w[c];
+    }
+    for(; total > avail; total--) {
+        int widest = 0;
+        for(int c = 1; c < UI_ENTITY_COLS; c++) if(col_w[c] > col_w[widest]) widest = c;
+        col_w[widest]--;
+    }
+
+    const int32_t gap = ENTITY_MIN_GAP + (avail - total)/(2*(UI_ENTITY_COLS - 1));
+    int32_t x = ENTITY_PAD;
+    for(int c = 0; c < UI_ENTITY_COLS; c++) {
+        for(int i = c; i < UI_ENTITIES; i += UI_ENTITY_COLS) {
+            lv_obj_set_x(entity[i].name, x);
+            lv_obj_set_width(entity[i].name, col_w[c]);
+            lv_obj_set_x(entity[i].value, x);
+            lv_obj_set_width(entity[i].value, col_w[c]);
+        }
+        x += col_w[c] + gap;
+        if(c < UI_ENTITY_COLS - 1) lv_obj_set_x(entity_divider[c], x);
+        x += ENTITY_DIVIDER_W + gap;
     }
 }
 
 static void build_row2(void) {
-    // Step count
-    lv_obj_t * steps = card(MARGIN, ROW2_Y, 366, ROW2_H, GREY_DARK);
-    titled_card_header(steps, "Step Count", 62);
-    for(int i = 0; i < UI_PERSONS; i++) {
-        steps_label[i] = label(steps, UI_FONT_LARGE, 24, 68 + i*56, 318, LV_TEXT_ALIGN_LEFT);
+    const int32_t steps_w = 290, commute_w = 310;
+    const int32_t home_w = CONTENT_W - steps_w - commute_w - 2*GAP;
+
+    int32_t x = MARGIN;
+    build_person_card(x, steps_w, "Step Count", steps_label);
+    x += steps_w + GAP;
+    build_person_card(x, commute_w, "Commute", commute_label);
+    x += commute_w + GAP;
+
+    lv_obj_t * c = card(x, ROW2_Y, home_w, ROW2_H, GREY_DARK);
+    for(int i = 0; i < UI_ENTITIES; i++) {
+        const int32_t y = (i / UI_ENTITY_COLS)*(ROW2_H/UI_ENTITY_ROWS);
+        entity[i].name = label(c, UI_FONT_MEDIUM, 0, y + 6, 0, LV_TEXT_ALIGN_LEFT);
+        single_line(entity[i].name, UI_FONT_MEDIUM);
+        entity[i].value = label(c, UI_FONT_LARGE, 0, y + 28, 0, LV_TEXT_ALIGN_LEFT);
+        single_line(entity[i].value, UI_FONT_LARGE);
     }
-
-    // Free slot
-    card(MARGIN + 366 + GAP, ROW2_Y, 262, ROW2_H, GREY_LIGHT);
-
-    // Current weather
-    lv_obj_t * weather = card(MARGIN + 366 + GAP + 262 + GAP, ROW2_Y, 262, ROW2_H, GREY_LIGHT);
-    weather_icon = ui_icon_create(weather, UI_ICON_NONE, 150);
-    lv_obj_align(weather_icon, LV_ALIGN_CENTER, 0, 0);
-
-    // Free slot with a header line
-    lv_obj_t * info = card(MARGIN + 366 + GAP + 262 + GAP + 262 + GAP, ROW2_Y, 414, ROW2_H, GREY_DARK);
-    titled_card_header(info, NULL, 56);
+    for(int i = 0; i < UI_ENTITY_COLS - 1; i++) {
+        entity_divider[i] = box(c, 0, 18, ENTITY_DIVIDER_W, ROW2_H - 36, GREY_LINE, 2);
+    }
+    entity_card_w = home_w;
+    layout_entities();
 }
 
 static lv_obj_t * chip_create(lv_obj_t * parent, lv_obj_t ** out_label) {
     lv_obj_t * chip = box(parent, 0, 0, LV_SIZE_CONTENT, CHIP_H, GREY_CHIP, LV_RADIUS_CIRCLE);
-    lv_obj_set_style_pad_hor(chip, 22, 0);
+    lv_obj_set_style_pad_hor(chip, CHIP_PAD, 0);
     lv_obj_t * l = lv_label_create(chip);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_max_width(l, 290, 0);
+    lv_obj_set_style_max_width(l, CHIP_TEXT_W, 0);
+    single_line(l, UI_FONT_LARGE);
     lv_obj_set_style_text_font(l, UI_FONT_LARGE, 0);
     lv_obj_set_style_text_color(l, lv_color_black(), 0);
     lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
@@ -194,7 +294,7 @@ static void build_calendar(void) {
 
         day[r].icon = ui_icon_create(row, UI_ICON_NONE, 64);
         lv_obj_align(day[r].icon, LV_ALIGN_TOP_LEFT, (CAL_COL1_W - 64)/2, 14);
-        day[r].temp = label(row, UI_FONT_SMALL, 0, 94, CAL_COL1_W, LV_TEXT_ALIGN_CENTER);
+        day[r].temp = label(row, UI_FONT_MEDIUM, 0, 88, CAL_COL1_W, LV_TEXT_ALIGN_CENTER);
         box(row, CAL_COL1_W, 18, 4, CAL_ROW_H - 36, GREY_LINE, 2);
 
         day[r].weekday = label(row, UI_FONT_LARGE, CAL_COL1_W + 4, 10, CAL_COL2_W, LV_TEXT_ALIGN_CENTER);
@@ -204,10 +304,13 @@ static void build_calendar(void) {
         const int32_t ev_w = CONTENT_W - CAL_EVENTS_X - 20;
         box(row, CAL_EVENTS_X, CAL_ROW_H/2 - 2, ev_w, 4, GREY_LINE, 2);
         for(int p = 0; p < UI_PERSONS; p++) {
-            lv_obj_t * lane = transparent_box(row, CAL_EVENTS_X, p * CAL_ROW_H/2, ev_w, CAL_ROW_H/2);
+            const int32_t lane_y = p * CAL_ROW_H/2;
+            lv_obj_t * icon = label(row, UI_FONT_LARGE, CAL_EVENTS_X, lane_y, PERSON_W, LV_TEXT_ALIGN_LEFT);
+            lv_label_set_text_static(icon, person_icon[p]);
+            lv_obj_t * lane = transparent_box(row, CAL_EVENTS_X + PERSON_W, lane_y, LANE_W, CAL_ROW_H/2);
             lv_obj_set_flex_flow(lane, LV_FLEX_FLOW_ROW);
             lv_obj_set_flex_align(lane, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_column(lane, 16, 0);
+            lv_obj_set_style_pad_column(lane, CHIP_GAP, 0);
             for(int s = 0; s < UI_CHIPS; s++) {
                 day[r].chip[p][s] = chip_create(lane, &day[r].chip_label[p][s]);
             }
@@ -216,9 +319,9 @@ static void build_calendar(void) {
 }
 
 static void build_status_bar(void) {
-    lv_obj_t * pill = box(ui_screen_main, MARGIN, BAR_Y, 740, BAR_H, GREY_PILL, LV_RADIUS_CIRCLE);
-    ui_label_message = label(pill, UI_FONT_SMALL, 28, (BAR_H - 21)/2, 684, LV_TEXT_ALIGN_LEFT);
-    lv_label_set_text(ui_label_message, "");
+    const int32_t text_h = lv_font_get_line_height(UI_FONT_MEDIUM);
+    message_label = label(ui_screen_main, UI_FONT_MEDIUM, MARGIN, BAR_Y + (BAR_H - text_h)/2, CONTENT_W - 160, LV_TEXT_ALIGN_LEFT);
+    single_line(message_label, UI_FONT_MEDIUM);
 
     // Battery: outline, terminal nub and a fill proportional to the charge
     const int32_t bw = 120, right = DISPLAY_UI_W - MARGIN;
@@ -226,33 +329,6 @@ static void build_status_bar(void) {
     outline(body, 5, 10);
     box(ui_screen_main, right - 12, BAR_Y + BAR_H/2 - 13, 12, 26, 0x00, 4);
     battery_fill = box(body, 8, 8, bw - 26, BAR_H - 26, 0x00, 4);
-}
-
-// Placeholder content mirroring the sketch until the data source is connected
-static void load_sample_data(void) {
-    ui_set_weather(UI_ICON_PARTLY_CLOUDY);
-    ui_set_steps(0, 2500);
-    ui_set_steps(1, 2700);
-    ui_set_chore(0, "Bins");
-    ui_set_chore(1, "Laundry");
-    ui_set_chore(2, "Plants");
-    ui_set_energy(UI_ENERGY_SOLAR, "2.3 kW");
-    ui_set_energy(UI_ENERGY_GRID, "-1.6 kW");
-    ui_set_energy(UI_ENERGY_HEAT, "6 kW");
-    ui_set_energy(UI_ENERGY_WATER, "200 L");
-    ui_set_room(0, true);
-    ui_set_room(1, true);
-    ui_set_room(2, true);
-    static const char * const weekdays[] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Mon" };
-    for(int r = 0; r < UI_DAYS; r++) {
-        char date[4];
-        lv_snprintf(date, sizeof(date), "%d", 14 + r);
-        ui_set_day(r, r % 3 == 1 ? UI_ICON_PARTLY_CLOUDY : UI_ICON_SUN, "21\xC2\xB0""C", weekdays[r], date);
-    }
-    ui_set_event(0, 0, 0, "Dentist");
-    ui_set_event(0, 0, 1, "Gym");
-    ui_set_event(0, 1, 0, "Work");
-    ui_set_event(2, 1, 0, "Dinner");
 }
 
 // Note: observer/subject could be used if multiple UI elements depend on a
@@ -264,7 +340,7 @@ void ui_screen_main_init(void) {
     lv_obj_set_style_bg_opa(ui_screen_main, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(ui_screen_main, 0, 0);
 
-    build_floor_plan();
+    build_weather();
     build_chores();
     build_energy();
     box(ui_screen_main, MARGIN, DIVIDER1_Y, CONTENT_W, 6, 0x00, 3);
@@ -272,8 +348,10 @@ void ui_screen_main_init(void) {
     box(ui_screen_main, MARGIN, DIVIDER2_Y, CONTENT_W, 6, 0x00, 3);
     build_calendar();
     build_status_bar();
+}
 
-    load_sample_data();
+void ui_set_message(const char * text) {
+    set_text(message_label, text);
 }
 
 void ui_set_battery(uint8_t percent) {
@@ -281,37 +359,54 @@ void ui_set_battery(uint8_t percent) {
     lv_obj_set_width(battery_fill, LV_MAX(1, (120 - 26) * percent / 100));
 }
 
-void ui_set_weather(ui_icon_t icon) {
+void ui_set_weather(ui_icon_t icon, const char * range, const char * rain) {
     ui_icon_set(weather_icon, icon);
+    set_text(weather_range, range);
+    set_text(weather_rain, rain);
 }
 
-void ui_set_steps(int person, uint32_t steps) {
+void ui_set_steps(int person, int32_t steps) {
     if(person < 0 || person >= UI_PERSONS) return;
-    lv_label_set_text_fmt(steps_label[person], "%" LV_PRIu32, steps);
+    char text[12];
+    lv_snprintf(text, sizeof(text), "%" LV_PRId32, steps);
+    set_text(steps_label[person], text);
+}
+
+void ui_set_commute(int person, const char * text) {
+    if(person < 0 || person >= UI_PERSONS) return;
+    set_text(commute_label[person], text);
 }
 
 void ui_set_chore(int index, const char * text) {
     if(index < 0 || index >= UI_CHORES) return;
-    lv_label_set_text(chore_label[index], text ? text : "");
+    set_text(chore_label[index], text);
 }
 
 void ui_set_energy(ui_energy_t node, const char * text) {
     if(node >= UI_ENERGY_COUNT) return;
-    lv_label_set_text(energy_label[node], text ? text : "");
+    set_text(energy_label[node], text);
 }
 
-void ui_set_room(int room, bool active) {
-    if(room < 0 || room >= UI_PLAN_ROOMS) return;
-    lv_obj_set_style_bg_opa(room_marker[room], active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(room_marker[room], lv_color_black(), 0);
+void ui_set_entity(int index, const char * name, const char * value) {
+    if(index < 0 || index >= UI_ENTITIES) return;
+    if(name == NULL) name = value = "";
+    const bool name_changed = set_text(entity[index].name, name);
+    const bool value_changed = set_text(entity[index].value, value);
+    if(!name_changed && !value_changed) return;
+
+    lv_point_t n, v;
+    lv_text_get_size(&n, name, UI_FONT_MEDIUM, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&v, value, UI_FONT_LARGE, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    entity[index].text_w = LV_MAX(n.x, v.x) + 1;
+    layout_entities();
 }
 
 void ui_set_day(int row, ui_icon_t icon, const char * temp, const char * weekday, const char * date) {
     if(row < 0 || row >= UI_DAYS) return;
     ui_icon_set(day[row].icon, icon);
-    lv_label_set_text(day[row].temp, temp ? temp : "");
-    lv_label_set_text(day[row].weekday, weekday ? weekday : "");
-    lv_label_set_text(day[row].date, date ? date : "");
+    set_text(day[row].temp, temp);
+    set_text(day[row].weekday, weekday);
+    set_text(day[row].date, date);
 }
 
 void ui_set_event(int row, int person, int slot, const char * text) {
@@ -320,6 +415,6 @@ void ui_set_event(int row, int person, int slot, const char * text) {
         lv_obj_set_hidden(day[row].chip[person][slot], true);
         return;
     }
-    lv_label_set_text(day[row].chip_label[person][slot], text);
+    set_text(day[row].chip_label[person][slot], text);
     lv_obj_set_hidden(day[row].chip[person][slot], false);
 }

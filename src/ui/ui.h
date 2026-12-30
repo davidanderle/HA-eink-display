@@ -5,27 +5,30 @@
 extern "C" {
 #endif
 
+#include "cJSON.h"
 #include "lvgl.h"
 #include "display.h"
 
-#include "ui_helpers.h"
-#include "ui_events.h"
-
-// Only two fonts are available at the moment. Swap them here once more sizes
-// are generated
 #define UI_FONT_LARGE (&ext_montserrat_48)
-#define UI_FONT_SMALL (&ext_montserrat_14)
+#define UI_FONT_MEDIUM (&lv_font_montserrat_28) // ASCII only
 
-#define UI_DAYS      (8)  // Rows of the calendar, the first one being today
+#define UI_DAYS      (8)  // Rows of the calendar: yesterday, today, and the next days
 #define UI_PERSONS   (2)  // Event lines per day
+// Marks the events, steps and commute of each person. Must be in ext_montserrat_48
+#define UI_PERSON_ICONS { "🎃", "🐸" }
 #define UI_CHIPS     (3)  // Event chips per person and day
 #define UI_CHORES    (3)
-#define UI_PLAN_ROOMS (4)
+#define UI_ENTITY_COLS (3) // Grid of titles and values, like thermostats
+#define UI_ENTITY_ROWS (2)
+#define UI_ENTITIES  (UI_ENTITY_COLS*UI_ENTITY_ROWS)
+#define UI_HOURS     (24)
 
 typedef enum {
     UI_ICON_NONE,
     UI_ICON_SUN,
     UI_ICON_PARTLY_CLOUDY,
+    UI_ICON_CLOUD,
+    UI_ICON_RAIN,
     UI_ICON_HOUSE,
     UI_ICON_DROP,
     UI_ICON_FLAME,
@@ -44,25 +47,36 @@ typedef enum {
 void ui_screen_main_init(void);
 
 extern lv_obj_t * ui_screen_main;
-extern lv_obj_t * ui_label_message;
 
 // Icons are drawn with LVGL primitives, so they cost no flash and scale freely
 lv_obj_t * ui_icon_create(lv_obj_t * parent, ui_icon_t type, int32_t size);
 void ui_icon_set(lv_obj_t * icon, ui_icon_t type);
 
+// Hourly temperature and precipitation. There can only be one
+lv_obj_t * ui_day_chart_create(lv_obj_t * parent, int32_t w, int32_t h);
+/// @brief Sets UI_HOURS temperatures and mm of precipitation, from midnight. NAN if missing
+void ui_day_chart_set(const float * temp, const float * rain);
+
+// The setters only redraw if the value has changed
+void ui_set_message(const char * text);
 void ui_set_battery(uint8_t percent);
-void ui_set_weather(ui_icon_t icon);
-void ui_set_steps(int person, uint32_t steps);
+/// @brief Sets today's weather. See ui_day_chart_set() for the chart
+void ui_set_weather(ui_icon_t icon, const char * range, const char * rain);
+void ui_set_steps(int person, int32_t steps);
+/// @brief Sets how long it takes to get to work
+void ui_set_commute(int person, const char * text);
 void ui_set_chore(int index, const char * text);
 void ui_set_energy(ui_energy_t node, const char * text);
-void ui_set_room(int room, bool active);
-/// @brief Sets a calendar row (0 is today)
+/// @brief Sets a cell of the entity grid, row by row. A NULL name hides it
+void ui_set_entity(int index, const char * name, const char * value);
+/// @brief Sets a calendar row (0 is yesterday, 1 is today)
 void ui_set_day(int row, ui_icon_t icon, const char * temp, const char * weekday, const char * date);
 /// @brief Sets an event chip of a calendar row. A NULL text hides the chip
 void ui_set_event(int row, int person, int slot, const char * text);
 
 void ui_init(void);
-void ui_update(void *param);
+/// @brief Shows the data received from HA. See example_ble_data.json
+void ui_apply(const cJSON * data);
 
 #ifdef __cplusplus
 } /*extern "C"*/

@@ -1,15 +1,19 @@
 #ifndef H_BLE
 #define H_BLE
 
+#include <stdbool.h>
 #include <stdint.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 
-#define MAX_BLE_MSG_SIZE (64*1024) //64kB
-
-// TODO: Surely this is in the ESP-IDF libraries somewhere...
-// Standard characteristic user description descriptor UUID
-#define BLE_UUID_DESC_CUSTOM_CHAR_NAME (0x2901) 
-
-void ble_init(void);
+/// @brief Starts the BLE stack and advertises
+/// @param rx_queue Queue of char*. Each complete message received is pushed as a 
+/// '\0' terminated string, that the consumer must free().
+/// @param adv_interval_ms Advertising interval
+void ble_init(QueueHandle_t rx_queue, uint32_t adv_interval_ms, uint8_t battery_percent);
+/// @brief Must be called before deep sleep
+void ble_deinit(void);
+bool ble_is_connected(void);
 void ble_set_battery_level(uint8_t percent);
 
 #endif

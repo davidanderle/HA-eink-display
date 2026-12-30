@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +35,7 @@ static inline uint32_t it8951_bpp_to_code(const uint32_t bpp) {
 static void it8951_u16_arr_to_device_info(const uint16_t raw[20], stIT8951_DeviceInfo_t *const dev_info) {
     dev_info->panel_width   = raw[0];
     dev_info->panel_height  = raw[1];
-    dev_info->img_buff_addr = (raw[3] << 16) | raw[2];
+    dev_info->img_buff_addr = ((uint32_t)raw[3] << 16) | raw[2];
     // Unfortunately the strings need to be swapped back to BE format...
     for(uint32_t i=0; i<sizeof(dev_info->firmware_version); i+=2) {
         uint32_t idx = i/sizeof(*raw) + 4;
@@ -55,7 +56,7 @@ static void it8951_u16_arr_to_device_info(const uint16_t raw[20], stIT8951_Devic
 char *it8951_device_info_to_string(const stIT8951_DeviceInfo_t *const dev_info, char *buff) {
     sprintf(buff, "Panel width: %u\n"
                   "Panel height: %u\n"
-                  "Image buffer address: 0x%lx\n"
+                  "Image buffer address: 0x%" PRIx32 "\n"
                   "Firmware version: %s\n"
                   "LuT version: %s", 
                   dev_info->panel_width, 
@@ -93,7 +94,7 @@ bool rectangle_is_contained_within(const stRectangle_t *const rect1, const stRec
 char *rectangle_to_string(const stRectangle_t *const rect, char *buff) {
     sprintf(buff, "(x,y): (%u,%u)\n"
                   "(w,h): (%u,%u)\n"
-                  "Area: %lu", 
+                  "Area: %" PRIu32, 
                   rect->x, rect->y, rect->width, rect->height, 
                   rectangle_get_area(rect));
     return buff;
@@ -110,13 +111,15 @@ static bool send_with_preamble(stIT8951_Handler_t *hdlr, const eIT8951_SpiPreamb
     }
     assert(data);
 
-    hdlr->wait_hrdy();
+    if(!hdlr->wait_hrdy()) {
+        return false;
+    }
     hdlr->set_ncs(0);
     // Loop from -1 to send the preamble, without requiring new arr allocation
     for(int32_t i=-1; (i<count) && status; i++) {
         const uint16_t txdata = (i >= 0) ? data[i] : preamble;
-        status = hdlr->spi_transcieve((uint16_t[]){__builtin_bswap16(txdata)}, NULL, sizeof(uint16_t));
-        hdlr->wait_hrdy();
+        status = hdlr->spi_transcieve((uint16_t[]){__builtin_bswap16(txdata)}, NULL, sizeof(uint16_t)) &&
+                 hdlr->wait_hrdy();
     }
     // Ensure that the nCS is set back to the inactive state, whatever happens
     hdlr->set_ncs(1);
@@ -152,16 +155,13 @@ STATIC INLINE bool write_bytes(stIT8951_Handler_t *hdlr, const uint8_t *const da
 
     const uint16_t preamble = __builtin_bswap16(IT8951_SPI_PREAMBLE_WRITE_DATA);
 
-    hdlr->wait_hrdy();
+    if(!hdlr->wait_hrdy()) {
+        return false;
+    }
     hdlr->set_ncs(0);
-    bool status = hdlr->spi_transcieve(&preamble, NULL, sizeof(preamble));
-    if(!status)
-        goto Terminate;
-
-    hdlr->wait_hrdy();
-    status = hdlr->spi_transcieve(data, NULL, count);
-
-Terminate:
+    const bool status = hdlr->spi_transcieve(&preamble, NULL, sizeof(preamble)) &&
+                        hdlr->wait_hrdy() &&
+                        hdlr->spi_transcieve(data, NULL, count);
     hdlr->set_ncs(1);
     return status;
 }
@@ -194,17 +194,19 @@ STATIC bool read_data(stIT8951_Handler_t *hdlr, uint16_t *const data, const int3
     }
     assert(data);
 
-    hdlr->wait_hrdy();
+    if(!hdlr->wait_hrdy()) {
+        return false;
+    }
     hdlr->set_ncs(0);
     for(int32_t i=-2; (i<count) && status; i++) {
         const uint16_t txdata = (i > -2) ? 0 : __builtin_bswap16(IT8951_SPI_PREAMBLE_READ_DATA);
-        uint16_t rxdata;
+        uint16_t rxdata = 0;
         status = hdlr->spi_transcieve(&txdata, &rxdata, sizeof(uint16_t));
         // The first 2xuint16_t words are discarded (preamble reply and dummy word)
         if(i >= 0) {
             data[i] = __builtin_bswap16(rxdata);
         }
-        hdlr->wait_hrdy();
+        status = status && hdlr->wait_hrdy();
     }
     hdlr->set_ncs(1);
     return status;
@@ -231,19 +233,27 @@ static inline bool read_reg(stIT8951_Handler_t *hdlr, const eIT8951_Register_t r
            read_data(hdlr, val, 1);
 }
 
-/// @brief Waits for the LuT engine to finish
+/// @brief Waits for all the LuT engines to finish, i.e. for the panel to settle
 /// @param hdlr Pointer to the IT8951 handler
-/// @return True if the SPI transaction succeeded, false otherwise
-static bool wait_for_display_ready(stIT8951_Handler_t *hdlr) {
-    uint16_t status = USHRT_MAX;
-    bool ret = false;
+/// @return True if the display is idle, false on an SPI error or timeout
+bool it8951_wait_display_idle(stIT8951_Handler_t *hdlr) {
+    // The slowest waveform (INIT) takes ~2s at room temperature
+    const uint32_t poll_ms = 10, timeout_ms = 10000;
 
-    do {
-        ret = read_reg(hdlr, IT8951_REGISTER_LUTAFSR, &status);
-    } while(ret && (status != 0));
-
-    return ret;
+    for(uint32_t t = 0; t < timeout_ms; t += poll_ms) {
+        uint16_t status = USHRT_MAX;
+        if(!read_reg(hdlr, IT8951_REGISTER_LUTAFSR, &status)) {
+            return false;
+        }
+        if(status == 0) {
+            return true;
+        }
+        hdlr->delay_ms(poll_ms);
+    }
+    return false;
 }
+
+bool it8951_system_run(stIT8951_Handler_t *hdlr);
 
 static bool load_img_area_start(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect) {
     assert(img_info && rect);
@@ -267,12 +277,28 @@ bool it8951_set_i80_packed_mode(stIT8951_Handler_t *hdlr, const bool enable) {
     return write_reg(hdlr, IT8951_REGISTER_I80CPCR, (const uint16_t)enable);
 } 
 
+/// @brief Puts the IT8951 to sleep once the ongoing refresh has finished. This
+/// powers the panel, PLL and oscillator down, while the SDRAM self-refreshes, so
+/// the frame buffer survives (datasheet v0.2.4.3, table 6-1). No other command 
+/// may be sent until @ref it8951_wake is called.
+/// @param hdlr Pointer to the IT8951 handler
+/// @return True if the command was sent, false otherwise
 bool it8951_sleep(stIT8951_Handler_t *hdlr) {
-    return send_command(hdlr, IT8951_COMMAND_SLEEP);
+    // Sleeping cuts the panel's supply, which would ruin an ongoing refresh
+    return it8951_wait_display_idle(hdlr) && send_command(hdlr, IT8951_COMMAND_SLEEP);
+}
+
+/// @brief Wakes the IT8951 from standby/sleep. Harmless if it is already active
+bool it8951_wake(stIT8951_Handler_t *hdlr) {
+    if(!it8951_system_run(hdlr)) {
+        return false;
+    }
+    hdlr->delay_ms(10); // Let the clocks settle
+    return true;
 }
 
 bool it8951_standby(stIT8951_Handler_t *hdlr) {
-    return send_command(hdlr, IT8951_COMMAND_STANDBY);
+    return it8951_wait_display_idle(hdlr) && send_command(hdlr, IT8951_COMMAND_STANDBY);
 }
 
 bool it8951_system_run(stIT8951_Handler_t *hdlr) {
@@ -310,16 +336,30 @@ bool it8951_set_power(stIT8951_Handler_t *hdlr, const bool on) {
 
 bool it8951_get_device_info(stIT8951_Handler_t *hdlr, stIT8951_DeviceInfo_t *const dev_info) {
     uint16_t raw_device_info[sizeof(hdlr->device_info)/sizeof(uint16_t)];
-    const bool status = send_command(hdlr, IT8951_COMMAND_GET_DEV_INFO) &&
-                        read_data(hdlr, raw_device_info, ARRAY_LENGTH(raw_device_info));
+    if(!send_command(hdlr, IT8951_COMMAND_GET_DEV_INFO) ||
+       !read_data(hdlr, raw_device_info, ARRAY_LENGTH(raw_device_info))) {
+        return false;
+    }
     it8951_u16_arr_to_device_info(raw_device_info, dev_info);
-    return status;
+    return true;
 }
 
-bool it8951_display_area(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t display_mode) {
-    const uint16_t args[] = {rect->x, rect->y, rect->width, rect->height, display_mode};
-    return wait_for_display_ready(hdlr) && 
-           send_command_args(hdlr, IT8951_COMMAND_DPY_AREA, args, ARRAY_LENGTH(args));
+/// @brief Refreshes a set of areas on the panel from the frame buffer. The areas
+/// refresh in parallel, each on its own LuT engine.
+/// @param hdlr Pointer to the IT8951 handler
+/// @param rects Areas to refresh. They must not overlap
+/// @param count Number of areas. The IT8951 has 16 LuT engines
+/// @param display_mode Waveform to use
+/// @return True if the SPI transaction succeeded, false otherwise
+bool it8951_display_areas(stIT8951_Handler_t *hdlr, const stRectangle_t *const rects, uint32_t count, eIT8951_DisplayMode_t display_mode) {
+    assert(rects && count <= 16);
+    // An area may only be refreshed again once its previous refresh is over
+    bool status = it8951_wait_display_idle(hdlr);
+    for(uint32_t i = 0; i < count && status; i++) {
+        const uint16_t args[] = {rects[i].x, rects[i].y, rects[i].width, rects[i].height, display_mode};
+        status = send_command_args(hdlr, IT8951_COMMAND_DPY_AREA, args, ARRAY_LENGTH(args));
+    }
+    return status;
 }
 
 /// @brief Fills the specified rectangle with a uniform color. 
@@ -452,7 +492,8 @@ bool it8951_load_bmp(stIT8951_Handler_t *hdlr, const char *const bmp, const uint
         const size_t img_size = (width*height*bpp)/8;
         uint8_t *buff = malloc(img_size);
         if(!buff){
-            printf("Insufficient memory!");
+            printf("Insufficient memory!\n");
+            fclose(img);
             return false;
         }
         fseek(img, pix_arr_offset, SEEK_SET);
@@ -466,7 +507,7 @@ bool it8951_load_bmp(stIT8951_Handler_t *hdlr, const char *const bmp, const uint
             .endianness = IT8951_ENDIANNESS_LITTLE,
         };
         // If the BMP's width/height cannot fit on the screen, this will fail.
-        const bool status = it8951_write_packed_pixels(hdlr, &img_info, &rect, (uint16_t*)buff, img_size/2);
+        const bool status = it8951_write_packed_pixels(hdlr, &img_info, &rect, buff, width*height);
         free(buff);
         return status;
     }
@@ -490,46 +531,21 @@ void it8951_pack_pixels(const stIT8951_ImageInfo_t *const img_info, const stRect
     // TODO: Other bpps are not yet supported
     assert(img_info->bpp == IT8951_COLOR_DEPTH_BPP_4BIT);
 
-    const uint32_t pix_per_byte  = it8951_get_pixel_per_byte(img_info->bpp);
+    assert(img_info->endianness == IT8951_ENDIANNESS_LITTLE);
 
-    // TODO: Finish this with pading
-    if(img_info->bpp == IT8951_COLOR_DEPTH_BPP_4BIT && img_info->endianness == IT8951_ENDIANNESS_LITTLE) {
-        const uint32_t mod_mask  = pix_per_byte*2-1; // x%4 = x & 0b11
-        const uint32_t end_mod   = (rect->x + rect->width) & mod_mask;
+    const uint32_t pix_per_word = 2*it8951_get_pixel_per_byte(img_info->bpp);
+    const uint32_t start_pad    = rect->x % pix_per_word;
+    // Rows are padded to a whole number of words at both ends
+    const uint32_t word_per_row = (start_pad + rect->width + pix_per_word - 1)/pix_per_word;
+    *word_cnt = word_per_row*rect->height;
 
-        const uint32_t start_pad = rect->x & mod_mask;
-        const uint32_t end_pad   = (end_mod == 0) ? 0 : (pix_per_byte - end_mod);
-        // [(floor(width/pix_per_word) + (start_pad>0) + (end_pad>0)) * height]
-        // is the number of uint16_t words the rectangle is encoded on, taking
-        // the alignment rules into account
-        const uint32_t word_per_row = rect->width/(pix_per_byte*2)+(start_pad>0)+(end_pad>0);
-        *word_cnt = word_per_row*rect->height;
+    // Ensure that the padding is zeroed out
+    memset(out_words, 0, *word_cnt*sizeof(*out_words));
 
-        // Ensure that the padding is zeroed out
-        memset(out_words, 0, *word_cnt*sizeof(*out_words));
-
-        // Note: in_pix will naturally be only accessed in the valid range due 
-        // to the padding
-        uint32_t idx = 0;
-        for(uint32_t w=0; w<*word_cnt; w++) {
-            // If this is the first word in the row, pad the beginning
-            const uint32_t mod = w % word_per_row;
-            uint32_t low_bound, high_bound;
-            if(mod == 0){
-                low_bound  = start_pad;
-                high_bound = pix_per_byte;
-            // If this is the last word in the row, pad the end
-            } else if(mod == word_per_row-1) {
-                low_bound  = 0;
-                high_bound = end_pad;
-            // Else just copy as usual
-            } else {
-                low_bound  = 0;
-                high_bound = pix_per_byte;
-            }
-            for(uint32_t p=low_bound; p<high_bound; p++) {
-                out_words[w] |= ((uint16_t)in_pix[idx++] << (4*p));
-            }
+    for(uint32_t y=0; y<rect->height; y++) {
+        for(uint32_t x=0; x<rect->width; x++) {
+            const uint32_t pos = start_pad + x;
+            out_words[y*word_per_row + pos/pix_per_word] |= (uint16_t)(in_pix[y*rect->width + x] << (4*(pos%pix_per_word)));
         }
     }
 }
@@ -542,6 +558,17 @@ void it8951_pack_pixels(const stIT8951_ImageInfo_t *const img_info, const stRect
 /// @return True if the SPI transaction succeeded, false otherwise
 bool it8951_init(stIT8951_Handler_t *hdlr) {
     printf("Initialising IT8951...\n");
+
+    // The controller may still be asleep if only the host was reset
+    if(!it8951_wake(hdlr))
+        goto Terminate;
+
+    // Packed mode is off after a power-up and is only ever enabled below, so it 
+    // tells if the controller has lost its state since the last init
+    uint16_t i80cpcr = 0;
+    if(!read_reg(hdlr, IT8951_REGISTER_I80CPCR, &i80cpcr))
+        goto Terminate;
+    hdlr->state_retained = (i80cpcr == 1);
 
     if(!it8951_get_device_info(hdlr, &hdlr->device_info) || 
        hdlr->device_info.panel_height == 0 || hdlr->device_info.panel_width == 0)
@@ -571,8 +598,12 @@ bool it8951_init(stIT8951_Handler_t *hdlr) {
 
     if(hdlr->vcom_mv != INT_MAX && rxvcom_mv != hdlr->vcom_mv){
         printf("Setting VCOM to user-specified %f\n", (hdlr->vcom_mv/1000.0f));
-        if(!it8951_set_vcom(hdlr, hdlr->vcom_mv, false))
+        // Only set until the next power-up, the flash of the board isn't modified
+        if(!it8951_set_vcom(hdlr, hdlr->vcom_mv, false) || !it8951_get_vcom(hdlr, &rxvcom_mv))
             goto Terminate;
+        printf("VCOM is now %f\n", (rxvcom_mv/1000.0f));
+        if(rxvcom_mv != hdlr->vcom_mv)
+            printf("WARNING: the IT8951 did not accept the VCOM\n");
     }
     
     return true;
