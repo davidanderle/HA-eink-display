@@ -22,7 +22,8 @@
 
 /* Modified for HA-eink-display, based on version 1.7.19. The numbers are stored as decimal
  * fixed point integers, as the CPUs this runs on have to emulate doubles. The functions
- * that took or returned a double are changed or removed. */
+ * that took or returned a double are changed or removed. cJSON_Compare doesn't compare
+ * the values of objects twice. */
 
 #ifndef cJSON__h
 #define cJSON__h

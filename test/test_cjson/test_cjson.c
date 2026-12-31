@@ -50,6 +50,11 @@ void test_compare(void) {
     static const struct { const char *a, *b; bool equal; } cases[] = {
         {"1.0", "1", true}, {"0.10", "1e-1", true}, {"-2.5", "-2.50", true},
         {"1.1", "1.10001", false}, {"5", "-5", false}, {"15", "1.5", false},
+        {"{\"a\":1,\"b\":{\"c\":[1,{\"d\":2}]}}", "{\"b\":{\"c\":[1,{\"d\":2}]},\"a\":1}", true},
+        {"{\"a\":1,\"b\":{\"c\":[1,{\"d\":2}]}}", "{\"a\":1,\"b\":{\"c\":[1,{\"d\":3}]}}", false},
+        // One is a subset of the other
+        {"{\"a\":1}", "{\"a\":1,\"b\":2}", false}, {"{\"a\":1,\"b\":2}", "{\"a\":1}", false},
+        {"{\"a\":{\"b\":1}}", "{\"a\":{\"b\":1,\"c\":1}}", false}, {"{}", "{\"a\":1}", false},
     };
     for(size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
         cJSON *a = cJSON_Parse(cases[i].a), *b = cJSON_Parse(cases[i].b);
