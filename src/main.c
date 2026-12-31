@@ -15,6 +15,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "src/core/lv_refr_private.h"
 #include "battery.h"
 #include "ble.h"
 #include "display.h"
@@ -103,10 +104,6 @@ static void render(bool save) {
     }
 }
 
-static void discard_flush(lv_display_t *d, const lv_area_t *area, uint8_t *px_map) {
-    lv_display_flush_ready(d);
-}
-
 /// @brief Loads the data that was on the screen. As it takes a while, it's only done
 /// when it's needed, and not at each wake-up from deep sleep
 static void load_data(void) {
@@ -139,10 +136,8 @@ static void ui_start(uint8_t battery) {
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_L8);
     lv_display_add_event_cb(disp, display_rounder, LV_EVENT_INVALIDATE_AREA, NULL);
     lv_display_set_buffers(disp, draw_buff[0], draw_buff[1], sizeof(draw_buff[0]), LV_DISPLAY_RENDER_MODE_PARTIAL);
-    // A new display is entirely invalid. Get rid of that with a blank frame that's
-    // not sent to the panel
-    lv_display_set_flush_cb(disp, discard_flush);
-    lv_refr_now(disp);
+    // A new display is entirely invalid. Forget that, instead of drawing a blank frame
+    lv_inv_area(disp, NULL);
     lv_display_set_flush_cb(disp, display_flush);
 
     // If the panel already shows the saved data, just rebuild the widgets without

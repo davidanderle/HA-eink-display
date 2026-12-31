@@ -1,3 +1,4 @@
+#include <string.h>
 #include "../ui.h"
 
 // Layout of the 1404x1872 portrait UI (see example_layout.jpg)
@@ -64,6 +65,8 @@ static struct {
     lv_obj_t * temp;
     lv_obj_t * weekday;
     lv_obj_t * date;
+    lv_obj_t * lane[UI_PERSONS];
+    // Created once there's an event, as most of them stay empty
     lv_obj_t * chip[UI_PERSONS][UI_CHIPS];
     lv_obj_t * chip_label[UI_PERSONS][UI_CHIPS];
 } day[UI_DAYS];
@@ -129,11 +132,10 @@ static lv_obj_t * card(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t grey)
     return box(ui_screen_main, x, y, w, h, grey, CARD_RADIUS);
 }
 
-static void titled_card_header(lv_obj_t * card, const char * title, const lv_font_t * font, int32_t y_line) {
-    lv_obj_update_layout(card); // The width is 0 until then
-    lv_obj_t * t = label(card, font, 0, 6, lv_obj_get_width(card), LV_TEXT_ALIGN_CENTER);
+static void titled_card_header(lv_obj_t * card, int32_t w, const char * title, const lv_font_t * font, int32_t y_line) {
+    lv_obj_t * t = label(card, font, 0, 6, w, LV_TEXT_ALIGN_CENTER);
     lv_label_set_text(t, title);
-    box(card, 24, y_line, lv_obj_get_width(card) - 48, 6, GREY_LINE, 3);
+    box(card, 24, y_line, w - 48, 6, GREY_LINE, 3);
 }
 
 // Today's weather: temperature range, precipitation and an hourly chart of both
@@ -158,7 +160,7 @@ static void build_weather(void) {
 
 static void build_chores(void) {
     lv_obj_t * c = card(MARGIN + 388 + GAP, ROW1_Y, 540, ROW1_H, GREY_DARK);
-    titled_card_header(c, "Chores", UI_FONT_LARGE, 74);
+    titled_card_header(c, 540, "Chores", UI_FONT_LARGE, 74);
     for(int i = 0; i < UI_CHORES; i++) {
         chore_label[i] = label(c, UI_FONT_LARGE, 28, 90 + i*64, 484, LV_TEXT_ALIGN_LEFT);
         single_line(chore_label[i], UI_FONT_LARGE);
@@ -203,7 +205,7 @@ static void build_energy(void) {
 // Card with a title and a value for each person
 static void build_person_card(int32_t x, int32_t w, const char * title, lv_obj_t ** out_labels) {
     lv_obj_t * c = card(x, ROW2_Y, w, ROW2_H, GREY_DARK);
-    titled_card_header(c, title, UI_FONT_MEDIUM, 44);
+    titled_card_header(c, w, title, UI_FONT_MEDIUM, 44);
     for(int i = 0; i < UI_PERSONS; i++) {
         const int32_t y = 54 + i*64;
         lv_obj_t * icon = label(c, UI_FONT_LARGE, 24, y, PERSON_W, LV_TEXT_ALIGN_LEFT);
@@ -288,6 +290,7 @@ static lv_obj_t * chip_create(lv_obj_t * parent, lv_obj_t ** out_label) {
 }
 
 static void build_calendar(void) {
+    memset(day, 0, sizeof(day));
     for(int r = 0; r < UI_DAYS; r++) {
         const int32_t y = CAL_Y + r*CAL_PITCH;
         lv_obj_t * row = box(ui_screen_main, MARGIN, y, CONTENT_W, CAL_ROW_H, (r & 1) ? GREY_DARK : GREY_LIGHT, CARD_RADIUS);
@@ -311,10 +314,11 @@ static void build_calendar(void) {
             lv_obj_set_flex_flow(lane, LV_FLEX_FLOW_ROW);
             lv_obj_set_flex_align(lane, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
             lv_obj_set_style_pad_column(lane, CHIP_GAP, 0);
-            for(int s = 0; s < UI_CHIPS; s++) {
-                day[r].chip[p][s] = chip_create(lane, &day[r].chip_label[p][s]);
-            }
+            day[r].lane[p] = lane;
         }
+        // Each label waits for this with an event handler of the display, and setting any
+        // property goes through all of those, which got slow with all the rows
+        lv_obj_update_layout(row);
     }
 }
 
@@ -411,10 +415,15 @@ void ui_set_day(int row, ui_icon_t icon, const char * temp, const char * weekday
 
 void ui_set_event(int row, int person, int slot, const char * text) {
     if(row < 0 || row >= UI_DAYS || person < 0 || person >= UI_PERSONS || slot < 0 || slot >= UI_CHIPS) return;
+    lv_obj_t ** chips = day[row].chip[person];
     if(text == NULL) {
-        lv_obj_set_hidden(day[row].chip[person][slot], true);
+        if(chips[slot]) lv_obj_set_hidden(chips[slot], true);
         return;
     }
+    // The lane shows them in the order of their creation
+    for(int s = 0; s <= slot; s++) {
+        if(chips[s] == NULL) chips[s] = chip_create(day[row].lane[person], &day[row].chip_label[person][s]);
+    }
     set_text(day[row].chip_label[person][slot], text);
-    lv_obj_set_hidden(day[row].chip[person][slot], false);
+    lv_obj_set_hidden(chips[slot], false);
 }
