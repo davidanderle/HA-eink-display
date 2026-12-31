@@ -47,10 +47,10 @@ pio run -t nobuild -t upload
 
 ## Build environments
 - `um_pros3`: always connectable, light sleeps in between. For development
-- `um_pros3_battery`: deep sleeps, and advertises for 5s every 15 minutes (60s after a reset). While it's asleep, uploading needs the manual download mode above
+- `um_pros3_battery`: deep sleeps, and advertises for up to 5s every 15 minutes (60s after a reset). It goes back to sleep 1s after a message. While it's asleep, uploading needs the manual download mode above
 - `native`: runs the hardware independent tests on the PC with `pio test -e native`
 
-ESP-IDF settings are in `sdkconfig.defaults`. Delete the generated `sdkconfig.um_pros3*` files after changing it.
+ESP-IDF settings are in `sdkconfig.defaults`, and those only for `um_pros3_battery` in `sdkconfig.battery`. Delete the generated `sdkconfig.um_pros3*` files after changing it.
 
 # Sending data
 The message is a JSON object, see [example_ble_data.json](example_ble_data.json). Top-level keys that are left out keep their last value, so it's enough to send what has changed. The calendar starts with yesterday, followed by today, so the sender has to move it on at midnight. The calendar `events`, `steps` and `commute` (minutes) hold one entry per person: the first is shown next to 🎃, the second next to 🐸.

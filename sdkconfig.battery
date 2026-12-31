@@ -1,0 +1,4 @@
+# Added to sdkconfig.defaults for um_pros3_battery
+
+# Printing the messages of each boot takes ~5ms
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
