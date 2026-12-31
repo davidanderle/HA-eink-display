@@ -18,6 +18,7 @@
 #include "battery.h"
 #include "ble.h"
 #include "display.h"
+#include "json_pool.h"
 #include "model.h"
 #include "ui.h"
 
@@ -239,16 +240,17 @@ static void ui_task(void *arg) {
     }
 }
 
-// The JSON consists of many tiny blocks, which malloc() takes from the internal RAM. A
-// large message would use all of it up, and then even opening a file aborts
-static void *json_malloc(size_t size) {
+// malloc() would take small blocks from the internal RAM. A large message would use all
+// of it up, and then even opening a file aborts
+static void *psram_malloc(size_t size) {
     return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
 }
 
 void app_main(void) {
     ESP_LOGI(tag, "Starting HA E-Ink display...");
 
-    cJSON_InitHooks(&(cJSON_Hooks) { .malloc_fn = json_malloc, .free_fn = free });
+    json_pool_init(psram_malloc);
+    cJSON_InitHooks(&(cJSON_Hooks) { .malloc_fn = json_pool_malloc, .free_fn = json_pool_free });
 
     // Light sleep automatically whenever all the tasks are idle
     ESP_ERROR_CHECK(esp_pm_configure(&(esp_pm_config_t) {
