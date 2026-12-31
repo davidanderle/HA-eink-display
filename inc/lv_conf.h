@@ -848,7 +848,7 @@
  *============================================================================*/
 
 /** Full-featured theme used by LVGL's demos and examples. */
-#define LV_USE_THEME_DEFAULT 1
+#define LV_USE_THEME_DEFAULT 0
 
 #if LV_USE_THEME_DEFAULT
 /** Dark mode */
@@ -863,10 +863,10 @@
 #endif /*LV_USE_THEME_DEFAULT*/
 
 /** Minimal styling, a good starting point for a custom theme. */
-#define LV_USE_THEME_SIMPLE 1
+#define LV_USE_THEME_SIMPLE 0
 
 /** Styling for 1-bit displays such as e-paper and dot-matrix panels. */
-#define LV_USE_THEME_MONO 1
+#define LV_USE_THEME_MONO 0
 
 
 
