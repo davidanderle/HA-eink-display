@@ -1,5 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
+#include <time.h>
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -41,6 +43,8 @@
 #define ADV_WINDOW_MS        (5*1000)
 // After a reset, leave more time to pair
 #define ADV_WINDOW_RESET_MS  (60*1000)
+// How long to advertise for after a refresh, to report it
+#define ADV_REFRESHED_MS     (1*1000)
 // Limit on the total awake time, in case HA doesn't disconnect
 #define MAX_AWAKE_MS         (120*1000)
 #define ADV_INTERVAL_MS      (APP_DEEP_SLEEP ? 100 : 250)
@@ -54,6 +58,8 @@
 
 // ~6KB is used
 #define UI_TASK_STACK_SIZE   (10*1024)
+// The clock starts from 1970, until a message sets it
+#define CLOCK_SET_AFTER      (1700000000)
 // Received messages that wait for the UI task
 #define RX_QUEUE_LEN         (4)
 
@@ -78,6 +84,7 @@ static void show_battery(uint8_t percent) {
 /// @param save Save the data as well, while the panel is busy
 static void render(bool save) {
     lv_refr_now(disp);
+    const bool is_refreshing = display_is_refreshing();
     // After a reset the panel is redrawn from this file
     if(save && !model_save(json_path)) ESP_LOGE(tag, "Failed to save the data");
     if(!display_finish() && display_recover()) {
@@ -86,7 +93,11 @@ static void render(bool save) {
         lv_refr_now(disp);
         display_finish();
     }
-    if(!display_is_ok()) ESP_LOGE(tag, "Failed to update the display");
+    if(!display_is_ok()) {
+        ESP_LOGE(tag, "Failed to update the display");
+    } else if(is_refreshing && time(NULL) > CLOCK_SET_AFTER) {
+        ble_set_last_refresh(time(NULL));
+    }
 }
 
 static void discard_flush(lv_display_t *d, const lv_area_t *area, uint8_t *px_map) {
@@ -143,10 +154,12 @@ static void get_first_day(char *out, size_t len) {
 static void handle_message(const char *msg, uint8_t battery) {
     char before[16], after[16];
     get_first_day(before, sizeof(before));
-    const model_result_t result = model_merge(msg);
+    int64_t timestamp;
+    const model_result_t result = model_merge(msg, &timestamp);
     get_first_day(after, sizeof(after));
 
     if(result == MODEL_INVALID) ESP_LOGE(tag, "The message is not a JSON object");
+    if(timestamp > CLOCK_SET_AFTER) settimeofday(&(struct timeval) { .tv_sec = timestamp }, NULL);
     if(result != MODEL_UPDATED) return;
 
     ui_apply(model_get());
@@ -180,7 +193,8 @@ static void ui_task(void *arg) {
     }
 
     const uint32_t start = lv_tick_ms();
-    const uint32_t window = from_deep_sleep ? ADV_WINDOW_MS : ADV_WINDOW_RESET_MS;
+    // Time awake after which it may go back to deep sleep
+    uint32_t window = from_deep_sleep ? ADV_WINDOW_MS : ADV_WINDOW_RESET_MS;
     while(true) {
         char *msg;
         if(xQueueReceive(rx_queue, &msg, pdMS_TO_TICKS(APP_DEEP_SLEEP ? 100 : BATTERY_PERIOD_MS))) {
@@ -190,6 +204,7 @@ static void ui_task(void *arg) {
             }
             handle_message(msg, battery);
             free(msg);
+            window = LV_MAX(window, lv_tick_ms() - start + ADV_REFRESHED_MS);
         } else if(!APP_DEEP_SLEEP) {
             battery = battery_get_percent();
             ble_set_battery_level(battery);

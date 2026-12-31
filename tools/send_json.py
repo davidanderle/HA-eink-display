@@ -10,6 +10,7 @@ import datetime
 import json
 import struct
 import sys
+import time
 import zlib
 
 SERVICE = "6ff79d5c-e899-4531-90d8-5cc8adcf65a2"
@@ -35,7 +36,6 @@ def move_to_this_week(data: dict) -> None:
             day["name"] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[date.weekday()]
     data["week_number"] = now.isocalendar().week
     data["updated"] = now.strftime("%H:%M")
-    data["timestamp"] = int(now.timestamp())
 
 
 async def main(path: str, this_week: bool) -> None:
@@ -45,7 +45,6 @@ async def main(path: str, this_week: bool) -> None:
         data = json.load(f)
     if this_week:
         move_to_this_week(data)
-    message = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
 
     print("Waiting for the display to advertise...")
     device = await BleakScanner.find_device_by_filter(
@@ -53,6 +52,9 @@ async def main(path: str, this_week: bool) -> None:
     )
     if device is None:
         sys.exit("Display not found")
+    # Sets the clock of the display
+    data["timestamp"] = int(time.time())
+    message = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
 
     async with BleakClient(device) as client:
         # The first write triggers the pairing

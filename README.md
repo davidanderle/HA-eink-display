@@ -69,6 +69,8 @@ The first two lines are only needed once.
 
 The device advertises its battery level in [BTHome](https://bthome.io/) format. The packet ID in it changes with each wake-up, which can trigger HA to connect if it has new data.
 
+It also advertises when the panel was last refreshed, which HA shows as a timestamp sensor. The display learns the time from `timestamp` in the messages (Unix time in seconds, `{{ now().timestamp() | int }}` in HA), so include it in each one. A new `timestamp` alone doesn't refresh the panel, but `updated` does, as it's on the screen.
+
 Pairing is "Just Works", so the link is encrypted but anyone nearby can pair.
 
 # IT8951 power

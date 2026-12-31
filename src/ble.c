@@ -24,6 +24,8 @@ static uint8_t own_addr_type;
 static QueueHandle_t rx_queue;
 static uint32_t adv_interval_ms;
 static volatile bool is_connected;
+// Unix time, or 0 if it's unknown. Reported after waking up from deep sleep too
+static RTC_DATA_ATTR uint32_t last_refresh;
 // Only accessed from the NimBLE host task
 static transfer_t transfer;
 
@@ -118,20 +120,24 @@ static int gatt_svr_chr_access_custom(uint16_t conn_handle, uint16_t attr_handle
     }
 }
 
-/// @brief Enables advertising
-static void ble_advertise(void) {
+/// @brief Sets what's advertised. It also takes effect while advertising
+static bool set_adv_data(void) {
     const char *name = ble_svc_gap_device_name();
 
     // HA shows this as a BTHome sensor, but more importantly the ever changing 
     // packet ID ensures that HA's Bluetooth callback fires after each wake-up
     // (unchanged advertisements are filtered out).
     static RTC_DATA_ATTR uint8_t packet_id;
+    // The object IDs have to be in ascending order
     const uint8_t bthome[] = {
         BLE_UUID_BTHOME & 0xFF, BLE_UUID_BTHOME >> 8,
         0x44,               // BTHome v2, not encrypted, irregular updates
         0x00, packet_id++,
         0x01, ble_svc_bas_battery_level_get(),
+        0x50, last_refresh, last_refresh >> 8, last_refresh >> 16, last_refresh >> 24,
     };
+    // Leave the last refresh out while it's unknown
+    const uint8_t bthome_len = last_refresh ? sizeof(bthome) : sizeof(bthome) - 5;
 
     // Set the advertisement data (31 bytes max)
     int rc = ble_gap_adv_set_fields(&(struct ble_hs_adv_fields){
@@ -139,18 +145,23 @@ static void ble_advertise(void) {
         // Bluetooth Basic Rate (BR) or Enhanced Data Rate (EDR))
         .flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP,
         .svc_data_uuid16 = bthome,
-        .svc_data_uuid16_len = sizeof(bthome),
+        .svc_data_uuid16_len = bthome_len,
         .name = (uint8_t*)name,
         .name_len = strlen(name),
         .name_is_complete = true,
     });
     if(rc != 0) {
         ESP_LOGE(tag, "error setting advertisement data; rc=%d", rc);
-        return;
     }
+    return rc == 0;
+}
+
+/// @brief Enables advertising
+static void ble_advertise(void) {
+    if(!set_adv_data()) return;
 
     // Set the scan response data (doesn't fit inside the advertisement data)
-    rc = ble_gap_adv_rsp_set_fields(&(struct ble_hs_adv_fields){
+    int rc = ble_gap_adv_rsp_set_fields(&(struct ble_hs_adv_fields){
         .uuids128 = &gatt_svr_svc_custom_uuid,
         .num_uuids128 = 1,
         .uuids128_is_complete = true,
@@ -287,10 +298,18 @@ static void ble_host_task(void *param) {
 }
 
 void ble_set_battery_level(uint8_t percent) {
+    if(percent == ble_svc_bas_battery_level_get()) return;
     const int rc = ble_svc_bas_battery_level_set(percent);
     if(rc != 0) {
         ESP_LOGE(tag, "Error setting battery level; rc=%d", rc);
     }
+    // Before the sync, ble_on_sync() is going to do this
+    if(ble_hs_synced()) set_adv_data();
+}
+
+void ble_set_last_refresh(uint32_t unix_time) {
+    last_refresh = unix_time;
+    if(ble_hs_synced()) set_adv_data();
 }
 
 bool ble_is_connected(void) {

@@ -44,12 +44,17 @@ void model_load(const char *path) {
     if(model == NULL) model = cJSON_CreateObject();
 }
 
-model_result_t model_merge(const char *json) {
+model_result_t model_merge(const char *json, int64_t *timestamp) {
+    *timestamp = 0;
     cJSON *update = cJSON_Parse(json);
     if(!cJSON_IsObject(update)) {
         cJSON_Delete(update);
         return MODEL_INVALID;
     }
+
+    cJSON *time = cJSON_DetachItemFromObjectCaseSensitive(update, "timestamp");
+    if(cJSON_IsNumber(time)) *timestamp = (int64_t)cJSON_GetNumberValue(time);
+    cJSON_Delete(time);
 
     bool changed = false;
     while(update->child) {

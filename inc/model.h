@@ -2,6 +2,7 @@
 #define MODEL_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "cJSON.h"
 
 typedef enum {
@@ -14,7 +15,9 @@ typedef enum {
 void model_load(const char *path);
 /// @brief Replaces the top-level keys that are present in the message and keeps 
 /// the rest. This way HA only has to send the sections that have changed.
-model_result_t model_merge(const char *json);
+/// @param timestamp The message's "timestamp" (Unix time in seconds), or 0 if it has
+/// none. It's not part of the data, so it doesn't count as a change.
+model_result_t model_merge(const char *json, /*out*/ int64_t *timestamp);
 /// @brief Saves the data in a way that a power loss can't corrupt it
 bool model_save(const char *path);
 const cJSON *model_get(void);

@@ -57,6 +57,8 @@ bool display_init(void);
 /// for work that doesn't use the display.
 /// @return Same as @ref display_is_ok
 bool display_finish(void);
+/// @brief True from the first change that's sent until display_finish()
+bool display_is_refreshing(void);
 /// @brief Re-initialises the IT8951 after an error and clears the panel
 bool display_recover(void);
 /// @brief False if the communication with the IT8951 has failed since the last

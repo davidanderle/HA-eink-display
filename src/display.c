@@ -324,6 +324,10 @@ bool display_recover(void) {
     return controller_init(true);
 }
 
+bool display_is_refreshing(void) {
+    return is_awake;
+}
+
 bool display_is_ok(void) {
     return is_ok;
 }

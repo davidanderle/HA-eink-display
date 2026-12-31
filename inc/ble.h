@@ -15,5 +15,8 @@ void ble_init(QueueHandle_t rx_queue, uint32_t adv_interval_ms, uint8_t battery_
 void ble_deinit(void);
 bool ble_is_connected(void);
 void ble_set_battery_level(uint8_t percent);
+/// @brief Reports to HA when the panel was last refreshed
+/// @param unix_time Seconds since 1970, UTC
+void ble_set_last_refresh(uint32_t unix_time);
 
 #endif
