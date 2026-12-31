@@ -29,7 +29,6 @@
 // https://github.com/espressif/arduino-esp32/issues/6762#issuecomment-1182821492)
 // Try to set ESP_CONSOLE_USB_SERIAL_JTAG in the menuconfig (prevents USB mass 
 // storage from working) and set init state of RTS/DTS to 0 at upload
-// TODO: I should reduce the SPIFFS size to allow more flash space for UI elems
 // TODO: Could merge the ext_montserrat_14 and the lv_montserrat_14 (to get the
 // extra icon glyps) to save some flash
 
@@ -105,6 +104,20 @@ static void discard_flush(lv_display_t *d, const lv_area_t *area, uint8_t *px_ma
     lv_display_flush_ready(d);
 }
 
+/// @brief Loads the data that was on the screen. As it takes a while, it's only done
+/// when it's needed, and not at each wake-up from deep sleep
+static void load_data(void) {
+    // SPI Flash File System. Stores the data shown on the UI, received thru BLE
+    esp_err_t err = esp_vfs_spiffs_register(&(esp_vfs_spiffs_conf_t) {
+      .base_path = "/spiffs",
+      .partition_label = NULL,
+      .max_files = 1,
+      .format_if_mount_failed = true
+    });
+    if(err != ESP_OK) ESP_LOGE(tag, "Failed to mount SPIFFS: %s", esp_err_to_name(err));
+    model_load(json_path);
+}
+
 static void ui_start(uint8_t battery) {
     // 1872x1404 E-Ink VB3300-KCA 4bpp display, mounted in portrait. LVGL 
     // renders in L8 into two ping-pong buffers: while one is being sent, it draws
@@ -114,6 +127,7 @@ static void ui_start(uint8_t battery) {
     static_assert(DISPLAY_DRAW_BUF_SIZE % 16 == 0, "gray4_pack() is slower if a buffer isn't aligned");
 
     display_init();
+    load_data();
 
     lv_init();
     lv_tick_set_cb(lv_tick_ms);
@@ -250,16 +264,6 @@ void app_main(void) {
     });
     gpio_set_level(LED_PWR_EN_GPIO, false);
     gpio_sleep_sel_dis(LED_PWR_EN_GPIO);
-
-    // SPI Flash File System. Stores the data shown on the UI, received thru BLE
-    esp_err_t err = esp_vfs_spiffs_register(&(esp_vfs_spiffs_conf_t) {
-      .base_path = "/spiffs",
-      .partition_label = NULL,
-      .max_files = 1,
-      .format_if_mount_failed = true
-    });
-    if(err != ESP_OK) ESP_LOGE(tag, "Failed to mount SPIFFS: %s", esp_err_to_name(err));
-    model_load(json_path);
 
     battery_init();
 

@@ -76,7 +76,8 @@ bool model_save(const char *path) {
     char tmp[32];
     temp_path(path, tmp, sizeof(tmp));
 
-    char *text = cJSON_PrintUnformatted(model);
+    // Large enough for most, so that it doesn't have to grow several times
+    char *text = cJSON_PrintBuffered(model, 4096, false);
     if(text == NULL) return false;
 
     bool ok = false;

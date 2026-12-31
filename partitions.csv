@@ -3,4 +3,6 @@ nvs,      data, nvs,     0x9000,    0x5000,
 otadata,  data, ota,     0xe000,    0x2000,
 app0,     app,  ota_0,   0x10000,   0x700000,
 app1,     app,  ota_1,   0x710000,  0x700000,
-spiffs,   data, spiffs,  0xE10000,  0x1EF000,
+# Opening a file searches all of it, so a small one is far faster. It has to fit the old and
+# the new data at the same time, 64KB each at most
+spiffs,   data, spiffs,  0xE10000,  0x40000,
