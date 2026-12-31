@@ -275,6 +275,8 @@ bool it8951_write_packed_pixels_end(stIT8951_Handler_t *hdlr);
 bool it8951_display_areas(stIT8951_Handler_t *hdlr, const stRectangle_t *const rects, uint32_t count, eIT8951_DisplayMode_t display_mode);
 bool it8951_fill_rect(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t mode, uint8_t colour);
 uint32_t rectangle_get_area(const stRectangle_t *const rect);
+// Longest output of rectangle_to_string(), with the terminating 0
+#define RECTANGLE_STR_LEN (59)
 char *rectangle_to_string(const stRectangle_t *const rect, char *buff);
 
 #endif

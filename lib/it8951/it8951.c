@@ -89,14 +89,14 @@ bool rectangle_is_contained_within(const stRectangle_t *const rect1, const stRec
 
 /// @brief Converts a rectangle into a string
 /// @param rect Rectangle to stringify
-/// @param buff Buffer to store the string in. Must be at least 53 bytes.
+/// @param buff Buffer to store the string in. Must be at least RECTANGLE_STR_LEN bytes.
 /// @return Pointer to the beginning of the buffer
 char *rectangle_to_string(const stRectangle_t *const rect, char *buff) {
-    sprintf(buff, "(x,y): (%u,%u)\n"
-                  "(w,h): (%u,%u)\n"
-                  "Area: %" PRIu32, 
-                  rect->x, rect->y, rect->width, rect->height, 
-                  rectangle_get_area(rect));
+    snprintf(buff, RECTANGLE_STR_LEN, "(x,y): (%u,%u)\n"
+                                      "(w,h): (%u,%u)\n"
+                                      "Area: %" PRIu32, 
+                                      rect->x, rect->y, rect->width, rect->height, 
+                                      rectangle_get_area(rect));
     return buff;
 }
 
@@ -282,7 +282,7 @@ static bool load_img_area_start(stIT8951_Handler_t *hdlr, const stIT8951_ImageIn
         area.height = hdlr->panel_area.width;
     }
     if(!rectangle_is_contained_within(rect, &area)){
-        char buff[2][53];
+        char buff[2][RECTANGLE_STR_LEN];
         printf("Rectangle \n%s\n is not within the panel area %s\n", 
                rectangle_to_string(rect, buff[0]), 
                rectangle_to_string(&area, buff[1]));
@@ -397,8 +397,8 @@ bool it8951_fill_rect(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect,
 
     if(!rectangle_is_contained_within(rect, &hdlr->panel_area)){
         printf("Rectangle \n%s\n is not within the panel area %s\n", 
-               rectangle_to_string(rect, (char[53]){0}), 
-               rectangle_to_string(&hdlr->panel_area, (char[53]){0}));
+               rectangle_to_string(rect, (char[RECTANGLE_STR_LEN]){0}), 
+               rectangle_to_string(&hdlr->panel_area, (char[RECTANGLE_STR_LEN]){0}));
         return false;
     }
     // Refresh EPD and change image buffer content with the assigned colour
