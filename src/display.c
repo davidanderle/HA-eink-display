@@ -1,7 +1,6 @@
 #include "it8951.h"
 #include "dirty_rects.h"
 #include "gray4.h"
-#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_sleep.h"
@@ -200,8 +199,7 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     lv_display_flush_ready(disp);
 }
 
-__attribute__((optimize("Ofast"))) 
-void IRAM_ATTR display_rounder(lv_event_t *e) {
+void display_rounder(lv_event_t *e) {
     // The IT8951 expects the x coordinates of a rectangle to be padded to the
     // nearest (16/bpp) pixel (4 pixels in our case). This applies to the UI's x
     // axis when the pixels are loaded, and to the panel's x axis, which is the

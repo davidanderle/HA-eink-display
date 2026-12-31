@@ -48,7 +48,8 @@
 // The battery's ADC reading is noisy, so don't refresh the panel for less
 #define BATTERY_STEP_PERCENT (5)
 
-#define UI_TASK_STACK_SIZE   (16*1024)
+// ~6KB is used
+#define UI_TASK_STACK_SIZE   (10*1024)
 // Received messages that wait for the UI task
 #define RX_QUEUE_LEN         (4)
 
