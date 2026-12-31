@@ -86,10 +86,10 @@ static void discard_flush(lv_display_t *d, const lv_area_t *area, uint8_t *px_ma
 
 static void ui_start(uint8_t battery) {
     // 1872x1404 E-Ink VB3300-KCA 4bpp display, mounted in portrait. LVGL 
-    // renders in L8 into two ping-pong buffers, each a 1/2 frame. Before 
-    // sending the image to the controller, display_flush() reduces it to 4bpp. 
-    // The controller rotates it. ~2.6MB buffer in SPIRAM
-    EXT_RAM_BSS_ATTR static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE] __attribute__((aligned(64)));
+    // renders in L8 into two ping-pong buffers: while one is being sent, it draws
+    // the next strip into the other. display_flush() reduces them to 4bpp in place,
+    // and the controller rotates the image
+    DMA_ATTR static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE];
 
     display_init();
 

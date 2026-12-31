@@ -13,6 +13,9 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # Takes 0.9s at every boot, including the wake-ups from deep sleep
 CONFIG_SPIRAM_MEMTEST=n
 CONFIG_ESP32S3_DATA_CACHE_32KB=y
+# LVGL runs from the flash. This nearly halves the time it takes to draw
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_FREERTOS_HZ=1000
 
 # ESP-IDF itself is optimised for size, as parts of it run from the internal RAM.

@@ -11,8 +11,12 @@
 // the IT8951 rotates it to the panel's native orientation while it's being loaded
 #define DISPLAY_UI_W (DISPLAY_VER_RES)
 #define DISPLAY_UI_H (DISPLAY_HOR_RES)
-// LVGL renders in L8 (1 byte per pixel), in two buffers of half a frame each
-#define DISPLAY_DRAW_BUF_SIZE ((DISPLAY_UI_W*DISPLAY_UI_H)/2)
+// LVGL renders in L8 (1 byte per pixel), one strip of the screen at a time. The two
+// strips are in the internal RAM, as the PSRAM is several times slower
+#ifndef DISPLAY_DRAW_BUF_ROWS
+#define DISPLAY_DRAW_BUF_ROWS (32)
+#endif
+#define DISPLAY_DRAW_BUF_SIZE (DISPLAY_UI_W*DISPLAY_DRAW_BUF_ROWS)
 
 // VCOM printed on the cable of the panel, in mV. It differs from panel to panel. A
 // wrong value reduces the contrast, and may damage the panel in the long run.

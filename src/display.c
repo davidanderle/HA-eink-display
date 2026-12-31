@@ -1,5 +1,6 @@
 #include "it8951.h"
 #include "dirty_rects.h"
+#include "gray4.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -48,16 +49,11 @@ static const gpio_num_t spi_clk = 36;
     _a < _b ? _a : _b;       \
 })
 
-// Packed 4bpp copy of the partial buffer that is sent to the IT8951
-#define GRAY4_BUFF_SIZE (DISPLAY_DRAW_BUF_SIZE/2)
-EXT_RAM_BSS_ATTR static uint8_t gray4_buff[GRAY4_BUFF_SIZE] __attribute__((aligned(64)));
-
-// Max DMA transfer byte length on the ESP32-S3 is (1<<18)/8=32768, so gray4_buff
-// is sent in several transactions. The queue can hold all of them, so the CPU is
-// free until the end.
+// Max DMA transfer byte length on the ESP32-S3 is (1<<18)/8=32768. A strip of the
+// screen has to fit in one transfer
 #define SPI_MAX_TRANSFER_SIZE (SPI_LL_DMA_MAX_BIT_LEN/8)
-#define SPI_QUEUE_SIZE DIV_ROUND_UP(GRAY4_BUFF_SIZE, SPI_MAX_TRANSFER_SIZE)
 static_assert(SPI_MAX_TRANSFER_SIZE*8 == SPI_LL_DMA_MAX_BIT_LEN, "SPI_LL_DMA_MAX_BIT_LEN must be a whole number of bytes");
+static_assert(DISPLAY_DRAW_BUF_SIZE/2 <= SPI_MAX_TRANSFER_SIZE, "DISPLAY_DRAW_BUF_ROWS is too large");
 static_assert(DISPLAY_UI_W % 4 == 0 && DISPLAY_UI_H % 4 == 0, "The UI size must be a multiple of 4 for the IT8951 x alignment");
 
 static bool it8951_transcieve(const void *txdata, void *rxdata, size_t len) {
@@ -77,43 +73,27 @@ static bool it8951_transcieve(const void *txdata, void *rxdata, size_t len) {
     return status;
 }
 
-// Transactions in the SPI queue. Only accessed from the UI task
-static uint32_t spi_pending;
-
-static bool it8951_write_end(void) {
-    bool status = true;
-    // Collect all of them, even after an error
-    for(; spi_pending > 0; spi_pending--) {
-        spi_transaction_t *done;
-        status = spi_device_get_trans_result(spi, &done, portMAX_DELAY) == ESP_OK && status;
-    }
-    gpio_intr_enable(hrdy);
-    return status;
-}
-
+// The CPU draws the next strip while the DMA sends this one
 static bool it8951_write_begin(const void *txdata, size_t len) {
-    static spi_transaction_t trans[SPI_QUEUE_SIZE];
-    if(len > SPI_QUEUE_SIZE*SPI_MAX_TRANSFER_SIZE) return false;
+    static spi_transaction_t trans;
+    if(len > SPI_MAX_TRANSFER_SIZE) return false;
 
     // HRDY keeps toggling while the IT8951 takes the pixels. Its interrupts would
-    // use up all the CPU time that the queue frees up
+    // use up all the CPU time that the DMA frees up
     gpio_intr_disable(hrdy);
-
-    for(size_t off = 0; off < len; off += SPI_MAX_TRANSFER_SIZE) {
-        spi_transaction_t *t = &trans[spi_pending];
-        *t = (spi_transaction_t) {
-            .length = 8*min((size_t)SPI_MAX_TRANSFER_SIZE, len - off),
-            .tx_buffer = (const uint8_t*)txdata + off,
-            // Otherwise the driver copies the data to the internal RAM first
-            .flags = SPI_TRANS_DMA_USE_PSRAM,
-        };
-        if(spi_device_queue_trans(spi, t, portMAX_DELAY) != ESP_OK) {
-            it8951_write_end();
-            return false;
-        }
-        spi_pending++;
+    trans = (spi_transaction_t) { .length = 8*len, .tx_buffer = txdata };
+    if(spi_device_queue_trans(spi, &trans, portMAX_DELAY) != ESP_OK) {
+        gpio_intr_enable(hrdy);
+        return false;
     }
     return true;
+}
+
+static bool it8951_write_end(void) {
+    spi_transaction_t *done;
+    const bool status = spi_device_get_trans_result(spi, &done, portMAX_DELAY) == ESP_OK;
+    gpio_intr_enable(hrdy);
+    return status;
 }
 
 static void it8951_set_ncs(bool state) {
@@ -164,17 +144,6 @@ static void controller_sleep(void) {
     set_awake(false);
 }
 
-// Packs the L8 partial render (w x h) into 4bpp, two pixels per byte. The IT8951
-// rotates it while it's being loaded
-__attribute__((optimize("Ofast")))
-static void l8_to_gray4(const uint8_t *src, int32_t w, int32_t h, uint32_t stride, uint8_t *dst) {
-    for(int32_t y = 0; y < h; y++, src += stride) {
-        for(int32_t x = 0; x < w; x += 2) {
-            *dst++ = (src[x] & 0xF0) | (src[x + 1] >> 4);
-        }
-    }
-}
-
 void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     static const stIT8951_ImageInfo_t img_info = {
         .rotation = IT8951_ROTATION_MODE_90,
@@ -183,7 +152,7 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     };
     // Areas written since the last refresh
     static dirty_rects_t dirty;
-    // True while gray4_buff is being sent
+    // True while the previous strip is being sent
     static bool is_writing;
 
     const int32_t w = lv_area_get_width(area);
@@ -204,7 +173,7 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         .height = w
     };
 
-    // The previous chunk was sent while LVGL was rendering this one
+    // The previous strip was sent while LVGL was rendering this one
     if(is_writing) {
         is_ok = it8951_write_packed_pixels_end(&it8951_hdlr);
         is_writing = false;
@@ -214,13 +183,14 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         is_ok = it8951_wake(&it8951_hdlr);
     }
     if(is_ok) {
-        l8_to_gray4(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8), gray4_buff);
-        is_ok = it8951_write_packed_pixels_begin(&it8951_hdlr, &img_info, &ui_rect, gray4_buff, (uint32_t)w*h);
+        // The IT8951 rotates the image while it's being loaded
+        gray4_pack(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8));
+        is_ok = it8951_write_packed_pixels_begin(&it8951_hdlr, &img_info, &ui_rect, px_map, (uint32_t)w*h);
         is_writing = is_ok;
         dirty_rects_add(&dirty, panel_rect);
     }
 
-    // Refresh the panel once, after the last chunk of this render cycle
+    // Refresh the panel once, after the last strip of this render cycle
     if(lv_display_flush_is_last(disp)) {
         if(is_writing) {
             is_ok = it8951_write_packed_pixels_end(&it8951_hdlr);
@@ -315,7 +285,7 @@ bool display_init(void) {
         .clock_speed_hz = 24000000,
         .mode = 0,
         .spics_io_num = -1, // Controlled externally
-        .queue_size = SPI_QUEUE_SIZE,
+        .queue_size = 1,
         .pre_cb = NULL,
         .post_cb = NULL,
         .flags = 0,

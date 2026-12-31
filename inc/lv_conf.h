@@ -2634,6 +2634,11 @@
 #endif /*LV_BUILD_DEMOS*/
 
 
+/*Faster drawing of text and rounded corners*/
+#ifndef __ASSEMBLER__
+#include "lv_blend_l8.h"
+#endif
+
 /*--END OF LV_CONF_H--*/
 
 #endif /*LV_CONF_H*/
