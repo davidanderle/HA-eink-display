@@ -18,7 +18,7 @@ static bool it8951_write_begin(const void *txdata, size_t len);
 static bool it8951_write_end(void);
 static void it8951_delay_ms(uint32_t ms);
 static void it8951_set_ncs(bool state);
-static void it8951_wait_hrdy(void);
+static bool it8951_wait_hrdy(void);
 
 static stIT8951_Handler_t it8951_hdlr = {
     .spi_transcieve  = it8951_transcieve,
@@ -48,7 +48,7 @@ static const gpio_num_t spi_clk = 36;
     _a < _b ? _a : _b;       \
 })
 
-// Packed 4bpp copy of the rotated partial buffer that is sent to the IT8951
+// Packed 4bpp copy of the partial buffer that is sent to the IT8951
 #define GRAY4_BUFF_SIZE (DISPLAY_DRAW_BUF_SIZE/2)
 EXT_RAM_BSS_ATTR static uint8_t gray4_buff[GRAY4_BUFF_SIZE] __attribute__((aligned(64)));
 
@@ -58,7 +58,7 @@ EXT_RAM_BSS_ATTR static uint8_t gray4_buff[GRAY4_BUFF_SIZE] __attribute__((align
 #define SPI_MAX_TRANSFER_SIZE (SPI_LL_DMA_MAX_BIT_LEN/8)
 #define SPI_QUEUE_SIZE DIV_ROUND_UP(GRAY4_BUFF_SIZE, SPI_MAX_TRANSFER_SIZE)
 static_assert(SPI_MAX_TRANSFER_SIZE*8 == SPI_LL_DMA_MAX_BIT_LEN, "SPI_LL_DMA_MAX_BIT_LEN must be a whole number of bytes");
-static_assert(DISPLAY_UI_H % 4 == 0, "UI height must be a multiple of 4 for the IT8951 x alignment");
+static_assert(DISPLAY_UI_W % 4 == 0 && DISPLAY_UI_H % 4 == 0, "The UI size must be a multiple of 4 for the IT8951 x alignment");
 
 static bool it8951_transcieve(const void *txdata, void *rxdata, size_t len) {
     int32_t bit_size = len*8;
@@ -164,27 +164,20 @@ static void controller_sleep(void) {
     set_awake(false);
 }
 
-// Rotates the L8 partial render (w x h) into a packed 4bpp image of h x w
-// pixels (UI x -> panel -y, UI y -> panel x). The source is read in tiles of 
-// 16 rows so that the cache lines of the PSRAM source stay hot.
+// Packs the L8 partial render (w x h) into 4bpp, two pixels per byte. The IT8951
+// rotates it while it's being loaded
 __attribute__((optimize("Ofast")))
-static void l8_to_rotated_gray4(const uint8_t *src, int32_t w, int32_t h, uint32_t stride, uint8_t *dst) {
-    const int32_t dst_stride = h >> 1;
-    for(int32_t yb = 0; yb < h; yb += 16) {
-        const int32_t ye = min(yb + 16, h);
-        for(int32_t py = 0; py < w; py++) {
-            const uint8_t *p = src + yb*stride + (w - 1 - py);
-            uint8_t *o = dst + py*dst_stride + (yb >> 1);
-            for(int32_t y = yb; y < ye; y += 2, p += 2*stride) {
-                *o++ = (p[0] & 0xF0) | (p[stride] >> 4);
-            }
+static void l8_to_gray4(const uint8_t *src, int32_t w, int32_t h, uint32_t stride, uint8_t *dst) {
+    for(int32_t y = 0; y < h; y++, src += stride) {
+        for(int32_t x = 0; x < w; x += 2) {
+            *dst++ = (src[x] & 0xF0) | (src[x + 1] >> 4);
         }
     }
 }
 
 void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     static const stIT8951_ImageInfo_t img_info = {
-        .rotation = IT8951_ROTATION_MODE_0,
+        .rotation = IT8951_ROTATION_MODE_90,
         .bpp = IT8951_COLOR_DEPTH_BPP_4BIT,
         .endianness = IT8951_ENDIANNESS_BIG,
     };
@@ -195,8 +188,16 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
 
     const int32_t w = lv_area_get_width(area);
     const int32_t h = lv_area_get_height(area);
-    // display_rounder() guarantees that h is a multiple of 4
-    const stRectangle_t rect = {
+    // display_rounder() guarantees that w and h are multiples of 4.
+    // The pixels are loaded with the coordinates of the UI...
+    const stRectangle_t ui_rect = {
+        .x      = area->x1,
+        .y      = area->y1,
+        .width  = w,
+        .height = h
+    };
+    // ...but the panel is refreshed with its own (UI x -> panel -y, UI y -> panel x)
+    const stRectangle_t panel_rect = {
         .x      = area->y1,
         .y      = DISPLAY_UI_W - 1 - area->x2,
         .width  = h,
@@ -213,10 +214,10 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         is_ok = it8951_wake(&it8951_hdlr);
     }
     if(is_ok) {
-        l8_to_rotated_gray4(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8), gray4_buff);
-        is_ok = it8951_write_packed_pixels_begin(&it8951_hdlr, &img_info, &rect, gray4_buff, (uint32_t)w*h);
+        l8_to_gray4(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8), gray4_buff);
+        is_ok = it8951_write_packed_pixels_begin(&it8951_hdlr, &img_info, &ui_rect, gray4_buff, (uint32_t)w*h);
         is_writing = is_ok;
-        dirty_rects_add(&dirty, rect);
+        dirty_rects_add(&dirty, panel_rect);
     }
 
     // Refresh the panel once, after the last chunk of this render cycle
@@ -236,15 +237,16 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
 
 __attribute__((optimize("Ofast"))) 
 void IRAM_ATTR display_rounder(lv_event_t *e) {
-    // The IT8951 expects the x coordinates of the rectangle to be padded to the 
-    // nearest (16/bpp) pixel (padding to 4 pixels in our case). The UI is 
-    // rotated by 90 degrees before it is sent, so the panel's x axis is the 
-    // UI's y axis. Expanding the invalidated area so that y1 and y2+1 always 
-    // land on a 4 pixel boundary meets this with no post-processing. The panel
-    // x offset is either y1 or DISPLAY_UI_H-1-y2, both multiples of 4.
-    lv_area_t * area = lv_event_get_param(e);
-    area->y1 =   area->y1    & ~0b11;
-    // y2 is an inclusive pixel bound!
+    // The IT8951 expects the x coordinates of a rectangle to be padded to the
+    // nearest (16/bpp) pixel (4 pixels in our case). This applies to the UI's x
+    // axis when the pixels are loaded, and to the panel's x axis, which is the
+    // UI's y axis, when they are displayed. So expand the invalidated area to 4
+    // pixel boundaries on both axes.
+    lv_area_t *area = lv_event_get_param(e);
+    area->x1 &= ~0b11;
+    area->y1 &= ~0b11;
+    // x2 and y2 are inclusive pixel bounds!
+    area->x2 = ROUND_UP(area->x2 + 1, 4) - 1;
     area->y2 = ROUND_UP(area->y2 + 1, 4) - 1;
 }
 

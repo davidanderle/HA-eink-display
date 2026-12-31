@@ -275,11 +275,17 @@ bool it8951_system_run(stIT8951_Handler_t *hdlr);
 static bool load_img_area_start(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect) {
     assert(img_info && rect);
 
-    if(!rectangle_is_contained_within(rect, &hdlr->panel_area)){
+    // The rectangle is in the coordinates of the image, i.e. before the rotation
+    stRectangle_t area = hdlr->panel_area;
+    if(img_info->rotation == IT8951_ROTATION_MODE_90 || img_info->rotation == IT8951_ROTATION_MODE_270) {
+        area.width  = hdlr->panel_area.height;
+        area.height = hdlr->panel_area.width;
+    }
+    if(!rectangle_is_contained_within(rect, &area)){
         char buff[2][53];
         printf("Rectangle \n%s\n is not within the panel area %s\n", 
                rectangle_to_string(rect, buff[0]), 
-               rectangle_to_string(&hdlr->panel_area, buff[1]));
+               rectangle_to_string(&area, buff[1]));
         return false;
     }
     const uint16_t args[] = {*(uint16_t*)img_info, rect->x, rect->y, rect->width, rect->height};

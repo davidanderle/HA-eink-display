@@ -8,7 +8,7 @@
 #define DISPLAY_HOR_RES (1872)
 #define DISPLAY_VER_RES (1404)
 // The panel is mounted in portrait: LVGL renders a 1404x1872 UI and
-// display_flush() rotates it to the panel's native orientation
+// the IT8951 rotates it to the panel's native orientation while it's being loaded
 #define DISPLAY_UI_W (DISPLAY_VER_RES)
 #define DISPLAY_UI_H (DISPLAY_HOR_RES)
 // LVGL renders in L8 (1 byte per pixel), in two buffers of half a frame each
