@@ -296,25 +296,6 @@ void test_pack_pixels_multiple_args(void) {
     test_pack_pixels(IT8951_COLOR_DEPTH_BPP_4BIT, &(stRectangle_t){4, 3, 2, 2}, (uint16_t[]){0x00FF, 0x00FF}, 2);
 }
 
-static int run_tests(void) {
-    UNITY_BEGIN();
-
-    RUN_TEST(test_send_command_multiple_args);
-    RUN_TEST(test_write_data_multiple_args);
-    RUN_TEST(test_read_data_multiple_args);
-    RUN_TEST(test_hrdy_timeout);
-    RUN_TEST(test_background_write);
-    RUN_TEST(test_rotated_bounds);
-    RUN_TEST(test_pack_pixels_multiple_args);
-
-    return UNITY_END();
-}
-
-#ifdef ESP_PLATFORM
-void app_main(void) {
-    run_tests();
-}
-#else
 static void test_rectangle_union(void) {
     const stRectangle_t a = {8, 100, 40, 20}, b = {1800, 4, 72, 40}, inner = {12, 104, 8, 8};
     const stRectangle_t both = {8, 4, 1864, 116};
@@ -326,6 +307,26 @@ static void test_rectangle_union(void) {
     TEST_ASSERT_EQUAL_MEMORY(&a, &r, sizeof(r));
 }
 
+static int run_tests(void) {
+    UNITY_BEGIN();
+
+    RUN_TEST(test_send_command_multiple_args);
+    RUN_TEST(test_write_data_multiple_args);
+    RUN_TEST(test_read_data_multiple_args);
+    RUN_TEST(test_hrdy_timeout);
+    RUN_TEST(test_background_write);
+    RUN_TEST(test_rotated_bounds);
+    RUN_TEST(test_rectangle_union);
+    RUN_TEST(test_pack_pixels_multiple_args);
+
+    return UNITY_END();
+}
+
+#ifdef ESP_PLATFORM
+void app_main(void) {
+    run_tests();
+}
+#else
 int main(void) {
     return run_tests();
 }

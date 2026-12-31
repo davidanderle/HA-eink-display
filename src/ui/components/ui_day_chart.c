@@ -38,9 +38,11 @@ static void draw_cb(lv_event_t * e) {
         hi = fmaxf(hi, temps[i]);
     }
 
+    // The FPU can't divide, so only do it once
+    const float rain_scale = h / rain_full;
     for(int i = 0; i < UI_HOURS; i++) {
         if(!(rains[i] > 0)) continue;
-        const int32_t bar_h = LV_MAX(4, (int32_t)(h * rains[i] / rain_full));
+        const int32_t bar_h = LV_MAX(4, (int32_t)(rains[i] * rain_scale));
         rect(layer, a.x1 + i*pitch + 1, a.y2 - bar_h + 1, a.x1 + (i + 1)*pitch - 2, a.y2, 0x99);
     }
     rect(layer, a.x1, a.y2 - 2, a.x2, a.y2, 0x80);
@@ -50,6 +52,7 @@ static void draw_cb(lv_event_t * e) {
         lo = mid - TEMP_MIN_SPAN / 2;
         hi = mid + TEMP_MIN_SPAN / 2;
     }
+    const float temp_scale = (h - 2*TEMP_PAD) / (hi - lo);
     lv_draw_line_dsc_t line;
     lv_draw_line_dsc_init(&line);
     line.color = lv_color_black();
@@ -60,7 +63,7 @@ static void draw_cb(lv_event_t * e) {
         if(isnan(temps[i])) continue;
         // Forecasts may have a value every few hours only, so bridge the gaps
         line.p2.x = a.x1 + i*pitch + pitch/2;
-        line.p2.y = a.y1 + TEMP_PAD + (int32_t)((h - 2*TEMP_PAD) * (hi - temps[i]) / (hi - lo));
+        line.p2.y = a.y1 + TEMP_PAD + (int32_t)((hi - temps[i]) * temp_scale);
         if(prev >= 0) lv_draw_line(layer, &line);
         line.p1 = line.p2;
         prev = i;

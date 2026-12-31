@@ -645,14 +645,14 @@ bool it8951_init(stIT8951_Handler_t *hdlr) {
     if(!it8951_get_vcom(hdlr, &rxvcom_mv))
         goto Terminate;
 
-    printf("Current VCOM = %f\n", (rxvcom_mv/1000.0f));
+    printf("Current VCOM = %" PRId32 " mV\n", rxvcom_mv);
 
     if(hdlr->vcom_mv != INT_MAX && rxvcom_mv != hdlr->vcom_mv){
-        printf("Setting VCOM to user-specified %f\n", (hdlr->vcom_mv/1000.0f));
+        printf("Setting VCOM to user-specified %" PRId32 " mV\n", hdlr->vcom_mv);
         // Only set until the next power-up, the flash of the board isn't modified
         if(!it8951_set_vcom(hdlr, hdlr->vcom_mv, false) || !it8951_get_vcom(hdlr, &rxvcom_mv))
             goto Terminate;
-        printf("VCOM is now %f\n", (rxvcom_mv/1000.0f));
+        printf("VCOM is now %" PRId32 " mV\n", rxvcom_mv);
         if(rxvcom_mv != hdlr->vcom_mv)
             printf("WARNING: the IT8951 did not accept the VCOM\n");
     }

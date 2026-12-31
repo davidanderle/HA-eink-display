@@ -53,7 +53,7 @@ model_result_t model_merge(const char *json, int64_t *timestamp) {
     }
 
     cJSON *time = cJSON_DetachItemFromObjectCaseSensitive(update, "timestamp");
-    if(cJSON_IsNumber(time)) *timestamp = (int64_t)cJSON_GetNumberValue(time);
+    *timestamp = cJSON_GetFixed(time, 0);
     cJSON_Delete(time);
 
     bool changed = false;

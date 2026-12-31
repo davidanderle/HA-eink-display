@@ -1,5 +1,6 @@
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "ui.h"
 
@@ -14,6 +15,19 @@ static const cJSON * get(const cJSON * obj, const char * key) {
 
 static const char * get_str(const cJSON * obj, const char * key) {
     return cJSON_GetStringValue(get(obj, key));
+}
+
+// Numbers are printed as integers, since printf() converts the floats to doubles, which
+// the CPU has to emulate
+#define TENTHS_FMT   "%s%d.%d"
+#define TENTHS(x)    (x) < 0 ? "-" : "", abs(x)/10, abs(x)%10
+
+static int get_rounded(const cJSON * item) {
+    return cJSON_GetFixed(item, 0);
+}
+
+static int get_tenths(const cJSON * item) {
+    return cJSON_GetFixed(item, 1);
 }
 
 static ui_icon_t condition_to_icon(const char * c) {
@@ -34,13 +48,13 @@ static ui_icon_t condition_to_icon(const char * c) {
 static void apply_day(int row, const cJSON * d) {
     char temp[16] = "";
     const cJSON * t = get(d, "temperature");
-    if(cJSON_IsNumber(t)) snprintf(temp, sizeof(temp), "%.0f\xC2\xB0""C", t->valuedouble);
+    if(cJSON_IsNumber(t)) snprintf(temp, sizeof(temp), "%d\xC2\xB0""C", get_rounded(t));
 
     // YYYY-MM-DD -> D
     char date[4] = "";
     const char * iso = get_str(d, "date");
-    int day;
-    if(iso && sscanf(iso, "%*d-%*d-%2d", &day) == 1) snprintf(date, sizeof(date), "%d", day);
+    const char * day = iso ? strrchr(iso, '-') : NULL;
+    if(day) snprintf(date, sizeof(date), "%d", atoi(day + 1));
 
     ui_set_day(row, condition_to_icon(get_str(d, "condition")), temp, get_str(d, "name"), date);
 
@@ -59,10 +73,6 @@ static void apply_day(int row, const cJSON * d) {
     }
 }
 
-static float get_float(const cJSON * item) {
-    return cJSON_IsNumber(item) ? (float)item->valuedouble : NAN;
-}
-
 // The range and the total come from the hourly values, unless they're also sent
 static void apply_weather(const cJSON * w) {
     const cJSON * hourly_temp = get(w, "hourly_temperature");
@@ -70,16 +80,15 @@ static void apply_weather(const cJSON * w) {
     float temp[UI_HOURS], rain[UI_HOURS];
     float low = NAN, high = NAN, total = NAN;
     for(int i = 0; i < UI_HOURS; i++) {
-        temp[i] = get_float(cJSON_GetArrayItem(hourly_temp, i));
-        rain[i] = get_float(cJSON_GetArrayItem(hourly_rain, i));
+        temp[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_temp, i));
+        rain[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_rain, i));
         // fminf() and fmaxf() ignore NAN
         low = fminf(low, temp[i]);
         high = fmaxf(high, temp[i]);
         if(!isnan(rain[i])) total = (isnan(total) ? 0 : total) + rain[i];
     }
-    const float sent_low = get_float(get(w, "low")), sent_high = get_float(get(w, "high"));
-    const float sent_total = get_float(get(w, "precipitation"));
-    const float chance = get_float(get(w, "precipitation_probability"));
+    const float sent_low = cJSON_GetFloat(get(w, "low")), sent_high = cJSON_GetFloat(get(w, "high"));
+    const float sent_total = cJSON_GetFloat(get(w, "precipitation"));
     if(!isnan(sent_low)) low = sent_low;
     if(!isnan(sent_high)) high = sent_high;
     if(!isnan(sent_total)) total = sent_total;
@@ -88,9 +97,15 @@ static void apply_weather(const cJSON * w) {
     if(!isnan(low) && !isnan(high)) {
         snprintf(range, sizeof(range), "%ld / %ld\xC2\xB0""C", lroundf(low), lroundf(high));
     }
-    if(!isnan(total) && !isnan(chance)) snprintf(text, sizeof(text), "%.1f mm, %.0f%%", total, chance);
-    else if(!isnan(total)) snprintf(text, sizeof(text), "%.1f mm", total);
-    else if(!isnan(chance)) snprintf(text, sizeof(text), "%.0f%%", chance);
+    const cJSON * chance = get(w, "precipitation_probability");
+    const int tenths = isnan(total) ? 0 : lroundf(total*10);
+    if(!isnan(total) && cJSON_IsNumber(chance)) {
+        snprintf(text, sizeof(text), TENTHS_FMT " mm, %d%%", TENTHS(tenths), get_rounded(chance));
+    } else if(!isnan(total)) {
+        snprintf(text, sizeof(text), TENTHS_FMT " mm", TENTHS(tenths));
+    } else if(cJSON_IsNumber(chance)) {
+        snprintf(text, sizeof(text), "%d%%", get_rounded(chance));
+    }
 
     ui_set_weather(condition_to_icon(get_str(w, "condition")), range, text);
     ui_day_chart_set(temp, rain);
@@ -101,20 +116,22 @@ static void apply_consumption(const cJSON * c) {
     const cJSON * e = get(c, "electricity");
     const cJSON * v;
     if(cJSON_IsNumber(v = get(e, "solar"))) {
-        snprintf(text, sizeof(text), "%.1f kWh", v->valuedouble);
+        const int solar = get_tenths(v);
+        snprintf(text, sizeof(text), TENTHS_FMT " kWh", TENTHS(solar));
         ui_set_energy(UI_ENERGY_SOLAR, text);
     }
     const cJSON * in = get(e, "import"), * out = get(e, "export");
     if(cJSON_IsNumber(in) && cJSON_IsNumber(out)) {
-        snprintf(text, sizeof(text), "-%.1f kWh\n%.1f kWh", fabs(out->valuedouble), in->valuedouble);
+        const int exported = abs(get_tenths(out)), imported = get_tenths(in);
+        snprintf(text, sizeof(text), "-" TENTHS_FMT " kWh\n" TENTHS_FMT " kWh", TENTHS(exported), TENTHS(imported));
         ui_set_energy(UI_ENERGY_GRID, text);
     }
     if(cJSON_IsNumber(v = get(c, "heating"))) {
-        snprintf(text, sizeof(text), "%.0f kWh", v->valuedouble);
+        snprintf(text, sizeof(text), "%d kWh", get_rounded(v));
         ui_set_energy(UI_ENERGY_HEAT, text);
     }
     if(cJSON_IsNumber(v = get(c, "water"))) {
-        snprintf(text, sizeof(text), "%.0f L", v->valuedouble);
+        snprintf(text, sizeof(text), "%d L", get_rounded(v));
         ui_set_energy(UI_ENERGY_WATER, text);
     }
 }
