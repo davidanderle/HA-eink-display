@@ -1,4 +1,3 @@
-#include "esp_bt.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nimble/nimble_port.h"
@@ -202,9 +201,6 @@ static int ble_gap_event(struct ble_gap_event *e, void *arg) {
                      e->connect.status);
             if(e->connect.status == 0) {
                 is_connected = true;
-                // The sleep clock is too inaccurate to keep up with the central, see
-                // sdkconfig.defaults
-                esp_bt_sleep_disable();
             // If the connection failed, restart the advertisement
             } else {
                 ble_advertise();
@@ -215,7 +211,6 @@ static int ble_gap_event(struct ble_gap_event *e, void *arg) {
             ESP_LOGI(tag, "disconnect; reason=%d", e->disconnect.reason);
             transfer_reset(&transfer);
             is_connected = false;
-            esp_bt_sleep_enable();
             ble_advertise();
             return 0;
 
