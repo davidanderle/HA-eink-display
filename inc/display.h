@@ -52,6 +52,11 @@
 /// IT8951 still has the image that's shown (see display_is_image_retained)
 /// @return False if the IT8951 doesn't respond
 bool display_init(void);
+/// @brief Waits until the panel is refreshed and puts the IT8951 to sleep. Must be
+/// called after lv_refr_now(), which only starts the refresh. There's ~1s in between
+/// for work that doesn't use the display.
+/// @return Same as @ref display_is_ok
+bool display_finish(void);
 /// @brief Re-initialises the IT8951 after an error and clears the panel
 bool display_recover(void);
 /// @brief False if the communication with the IT8951 has failed since the last

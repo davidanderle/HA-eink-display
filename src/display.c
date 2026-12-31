@@ -4,6 +4,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_pm.h"
+#include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -31,7 +32,7 @@ static stIT8951_Handler_t it8951_hdlr = {
     .vcom_mv         = DISPLAY_VCOM_MV,
 };
 static spi_device_handle_t spi;
-// Light sleep would miss the edges of HRDY, so it's blocked during an update
+// Blocks the light sleep while the IT8951 is in use, except in display_finish()
 static esp_pm_lock_handle_t pm_lock;
 static bool is_ok = false;
 static bool is_awake = false;
@@ -78,22 +79,13 @@ static bool it8951_write_begin(const void *txdata, size_t len) {
     static spi_transaction_t trans;
     if(len > SPI_MAX_TRANSFER_SIZE) return false;
 
-    // HRDY keeps toggling while the IT8951 takes the pixels. Its interrupts would
-    // use up all the CPU time that the DMA frees up
-    gpio_intr_disable(hrdy);
     trans = (spi_transaction_t) { .length = 8*len, .tx_buffer = txdata };
-    if(spi_device_queue_trans(spi, &trans, portMAX_DELAY) != ESP_OK) {
-        gpio_intr_enable(hrdy);
-        return false;
-    }
-    return true;
+    return spi_device_queue_trans(spi, &trans, portMAX_DELAY) == ESP_OK;
 }
 
 static bool it8951_write_end(void) {
     spi_transaction_t *done;
-    const bool status = spi_device_get_trans_result(spi, &done, portMAX_DELAY) == ESP_OK;
-    gpio_intr_enable(hrdy);
-    return status;
+    return spi_device_get_trans_result(spi, &done, portMAX_DELAY) == ESP_OK;
 }
 
 static void it8951_set_ncs(bool state) {
@@ -105,8 +97,11 @@ static void it8951_delay_ms(uint32_t ms) {
 }
 
 static SemaphoreHandle_t hrdy_semaphore;
-static void IRAM_ATTR hrdy_isr(void *arg) {
+static void hrdy_isr(void *arg) {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    // It's triggered by the level, so it would fire over and over. This also keeps
+    // it quiet during the transfers, when HRDY toggles all the time
+    gpio_intr_disable(hrdy);
     xSemaphoreGiveFromISR((SemaphoreHandle_t)arg, &xHigherPriorityTaskWoken);
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
@@ -115,16 +110,16 @@ static void IRAM_ATTR hrdy_isr(void *arg) {
 #define HRDY_TIMEOUT_MS (3000)
 
 static bool it8951_wait_hrdy(void) {
-    // The semaphore may hold a stale token from an earlier edge, so re-check the level
-    while(gpio_get_level(hrdy) == 0) {
-        if(xSemaphoreTake(hrdy_semaphore, pdMS_TO_TICKS(HRDY_TIMEOUT_MS)) != pdTRUE) {
-            // The edge may have come right after the level was read
-            if(gpio_get_level(hrdy) != 0) break;
-            ESP_LOGE(tag, "The IT8951 is not ready, check its supply and wiring");
-            return false;
-        }
-    }
-    return true;
+    if(gpio_get_level(hrdy) != 0) return true;
+
+    gpio_intr_enable(hrdy);
+    if(xSemaphoreTake(hrdy_semaphore, pdMS_TO_TICKS(HRDY_TIMEOUT_MS)) == pdTRUE) return true;
+
+    gpio_intr_disable(hrdy);
+    // It may have fired right after the timeout
+    xSemaphoreTake(hrdy_semaphore, 0);
+    ESP_LOGE(tag, "The IT8951 is not ready, check its supply and wiring");
+    return false;
 }
 
 static void set_awake(bool awake) {
@@ -197,9 +192,9 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
             is_writing = false;
         }
         is_ok = is_ok && it8951_display_areas(&it8951_hdlr, dirty.rects, dirty.count, IT8951_DISPLAY_MODE_GC16);
-        if(is_ok) ESP_LOGI(tag, "Refreshed %lu area(s)", dirty.count);
+        if(is_ok) ESP_LOGI(tag, "Refreshing %lu area(s)", dirty.count);
         dirty.count = 0;
-        controller_sleep();
+        // The panel is still refreshing, see display_finish()
     }
 
     lv_display_flush_ready(disp);
@@ -218,6 +213,23 @@ void IRAM_ATTR display_rounder(lv_event_t *e) {
     // x2 and y2 are inclusive pixel bounds!
     area->x2 = ROUND_UP(area->x2 + 1, 4) - 1;
     area->y2 = ROUND_UP(area->y2 + 1, 4) - 1;
+}
+
+bool display_finish(void) {
+    if(!is_awake) return is_ok;
+
+    // The refresh takes ~1s, so sleep until HRDY goes high. The pins keep their
+    // function meanwhile, see gpio_sleep_sel_dis()
+    gpio_wakeup_enable(hrdy, GPIO_INTR_HIGH_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    esp_pm_lock_release(pm_lock);
+    is_ok = is_ok && it8951_wait_hrdy();
+    esp_pm_lock_acquire(pm_lock);
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    gpio_wakeup_disable(hrdy);
+
+    controller_sleep();
+    return is_ok;
 }
 
 static bool controller_init(bool force_clear) {
@@ -263,8 +275,10 @@ bool display_init(void) {
         .pin_bit_mask = (1ULL << hrdy),
         .mode = GPIO_MODE_INPUT,
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .intr_type = GPIO_INTR_POSEDGE,
+        .intr_type = GPIO_INTR_HIGH_LEVEL,
     });
+    // Only used while waiting, see it8951_wait_hrdy()
+    gpio_intr_disable(hrdy);
     static StaticSemaphore_t hrdy_semaphore_ctrl;
     hrdy_semaphore = xSemaphoreCreateBinaryStatic(&hrdy_semaphore_ctrl);
     gpio_install_isr_service(0);
@@ -278,6 +292,9 @@ bool display_init(void) {
         .quadhd_io_num = -1, // Unused
         .max_transfer_sz = SPI_MAX_TRANSFER_SIZE,
     }, SPI_DMA_CH_AUTO));
+    gpio_sleep_sel_dis(spi_clk);
+    gpio_sleep_sel_dis(spi_mosi);
+    gpio_sleep_sel_dis(hrdy);
 
     ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &(spi_device_interface_config_t){
         // TODO: The max of the IT8951 is 24MHz, but the divider can only do 80/3=26.7MHz
@@ -308,6 +325,8 @@ bool display_is_image_retained(void) {
 
 void display_prepare_deep_sleep(void) {
 #if DISPLAY_CUT_POWER_IN_DEEP_SLEEP
+    // The IT8951 is still turning the panel off for ~150ms after the SLEEP command
+    if(spi != NULL) it8951_wait_hrdy();
     // Do not back-power the unpowered board through nCS
     gpio_set_level(ncs, false);
     gpio_set_level(DISPLAY_PWR_EN_GPIO, false);

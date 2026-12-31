@@ -115,11 +115,13 @@ static bool send_with_preamble(stIT8951_Handler_t *hdlr, const eIT8951_SpiPreamb
         return false;
     }
     hdlr->set_ncs(0);
-    // Loop from -1 to send the preamble, without requiring new arr allocation
+    // Loop from -1 to send the preamble, without requiring new arr allocation.
+    // HRDY isn't checked after the last word, as the next transfer starts with
+    // that. A command may keep it low for long, e.g. until the panel is refreshed
     for(int32_t i=-1; (i<count) && status; i++) {
         const uint16_t txdata = (i >= 0) ? data[i] : preamble;
-        status = hdlr->spi_transcieve((uint16_t[]){__builtin_bswap16(txdata)}, NULL, sizeof(uint16_t)) &&
-                 hdlr->wait_hrdy();
+        status = (i < 0 || hdlr->wait_hrdy()) &&
+                 hdlr->spi_transcieve((uint16_t[]){__builtin_bswap16(txdata)}, NULL, sizeof(uint16_t));
     }
     // Ensure that the nCS is set back to the inactive state, whatever happens
     hdlr->set_ncs(1);

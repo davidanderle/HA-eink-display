@@ -70,12 +70,16 @@ static void show_battery(uint8_t percent) {
 }
 
 /// @brief Draws what has changed and refreshes those parts of the panel
-static void render(void) {
+/// @param save Save the data as well, while the panel is busy
+static void render(bool save) {
     lv_refr_now(disp);
-    if(!display_is_ok() && display_recover()) {
+    // After a reset the panel is redrawn from this file
+    if(save && !model_save(json_path)) ESP_LOGE(tag, "Failed to save the data");
+    if(!display_finish() && display_recover()) {
         // The panel has been cleared, so redraw everything
         lv_obj_invalidate(lv_screen_active());
         lv_refr_now(disp);
+        display_finish();
     }
     if(!display_is_ok()) ESP_LOGE(tag, "Failed to update the display");
 }
@@ -119,7 +123,7 @@ static void ui_start(uint8_t battery) {
 
     if(!retained) {
         lv_obj_invalidate(lv_screen_active());
-        render();
+        render(false);
     }
 }
 
@@ -144,9 +148,7 @@ static void handle_message(const char *msg, uint8_t battery) {
     show_battery(battery);
     // Partial updates leave faint ghosts behind, so refresh everything daily
     if(strcmp(before, after) != 0) lv_obj_invalidate(lv_screen_active());
-    // Save first: after a reset the panel is redrawn from the file
-    if(!model_save(json_path)) ESP_LOGE(tag, "Failed to save the data");
-    render();
+    render(true);
 }
 
 static void deep_sleep(void) {
@@ -187,7 +189,7 @@ static void ui_task(void *arg) {
             battery = battery_get_percent();
             ble_set_battery_level(battery);
             show_battery(battery);
-            render();
+            render(false);
         }
 
         const uint32_t awake = lv_tick_ms() - start;
