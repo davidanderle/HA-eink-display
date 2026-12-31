@@ -69,6 +69,8 @@ static const char *const json_path = "/spiffs/ui_data.json";
 static lv_display_t *disp;
 // Charge on the screen. It has to survive the deep sleep, just like the image
 static RTC_DATA_ATTR uint8_t shown_battery;
+// Measured before the BLE stack starts
+static uint8_t boot_battery;
 
 static uint32_t lv_tick_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -191,6 +193,10 @@ static void deep_sleep(void) {
     ESP_LOGI(tag, "Entering deep sleep");
     ble_deinit();
     display_prepare_deep_sleep();
+    // The pins float in deep sleep, which could turn the supply of the LED on
+    gpio_hold_en(LED_PWR_EN_GPIO);
+    // The ROM would print its boot messages at each wake-up
+    esp_deep_sleep_disable_rom_logging();
     esp_sleep_enable_timer_wakeup(WAKEUP_PERIOD_US);
     esp_deep_sleep_start();
 }
@@ -199,7 +205,7 @@ static void deep_sleep(void) {
 // everything LVGL related runs in a dedicated task.
 static void ui_task(void *arg) {
     QueueHandle_t rx_queue = arg;
-    uint8_t battery = battery_get_percent();
+    uint8_t battery = boot_battery;
     const bool from_deep_sleep = esp_reset_reason() == ESP_RST_DEEPSLEEP;
     bool ui_started = false;
 
@@ -214,8 +220,14 @@ static void ui_task(void *arg) {
     // Time awake after which it may go back to deep sleep
     uint32_t window = from_deep_sleep ? ADV_WINDOW_MS : ADV_WINDOW_RESET_MS;
     while(true) {
+        uint32_t timeout = BATTERY_PERIOD_MS;
+        if(APP_DEEP_SLEEP) {
+            const uint32_t awake = lv_tick_ms() - start;
+            // Sleep through the window, and only poll while waiting for a disconnection
+            timeout = awake < window && !ble_is_connected() ? window - awake + 1 : 100;
+        }
         char *msg;
-        if(xQueueReceive(rx_queue, &msg, pdMS_TO_TICKS(APP_DEEP_SLEEP ? 100 : BATTERY_PERIOD_MS))) {
+        if(xQueueReceive(rx_queue, &msg, pdMS_TO_TICKS(timeout))) {
             if(!ui_started) {
                 ui_start(battery);
                 ui_started = true;
@@ -224,7 +236,10 @@ static void ui_task(void *arg) {
             free(msg);
             // If there was nothing to draw, ui_start() has left the IT8951 awake
             display_finish();
-            window = LV_MAX(window, lv_tick_ms() - start + ADV_REFRESHED_MS);
+            // HA has nothing more to send, so only stay awake to report the refresh. After
+            // a reset leave the time to pair
+            const uint32_t reported = lv_tick_ms() - start + ADV_REFRESHED_MS;
+            window = from_deep_sleep ? reported : LV_MAX(window, reported);
         } else if(!APP_DEEP_SLEEP) {
             battery = battery_get_percent();
             ble_set_battery_level(battery);
@@ -266,14 +281,17 @@ void app_main(void) {
     });
     gpio_set_level(LED_PWR_EN_GPIO, false);
     gpio_sleep_sel_dis(LED_PWR_EN_GPIO);
+    // Held during deep sleep
+    gpio_hold_dis(LED_PWR_EN_GPIO);
 
     battery_init();
+    boot_battery = battery_get_percent();
 
     static StaticQueue_t rx_queue_ctrl;
     static uint8_t rx_queue_storage[RX_QUEUE_LEN * sizeof(char*)];
     QueueHandle_t rx_queue = xQueueCreateStatic(RX_QUEUE_LEN, sizeof(char*), rx_queue_storage, &rx_queue_ctrl);
 
-    ble_init(rx_queue, ADV_INTERVAL_MS, battery_get_percent());
+    ble_init(rx_queue, ADV_INTERVAL_MS, boot_battery);
 
     static StaticTask_t ui_task_ctrl;
     static StackType_t ui_task_stack[UI_TASK_STACK_SIZE];
