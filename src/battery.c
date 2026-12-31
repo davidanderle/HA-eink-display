@@ -11,7 +11,9 @@
 #define BATTERY_R_BOTTOM   (160)
 // Measures up to 1.25V
 #define BATTERY_ATTEN      (ADC_ATTEN_DB_2_5)
-#define BATTERY_SAMPLES    (16)
+// The noise of a single reading is ~85mV (standard deviation). The average of 16 still
+// varied by ~100mV, i.e. up to 20%. 128 take 6ms, and vary by ~20mV
+#define BATTERY_SAMPLES    (128)
 
 static adc_oneshot_unit_handle_t adc;
 static adc_cali_handle_t cali;
