@@ -4,6 +4,7 @@
 #include <time.h>
 #include "driver/gpio.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_sleep.h"
@@ -221,8 +222,16 @@ static void ui_task(void *arg) {
     }
 }
 
+// The JSON consists of many tiny blocks, which malloc() takes from the internal RAM. A
+// large message would use all of it up, and then even opening a file aborts
+static void *json_malloc(size_t size) {
+    return heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+}
+
 void app_main(void) {
     ESP_LOGI(tag, "Starting HA E-Ink display...");
+
+    cJSON_InitHooks(&(cJSON_Hooks) { .malloc_fn = json_malloc, .free_fn = free });
 
     // Light sleep automatically whenever all the tasks are idle
     ESP_ERROR_CHECK(esp_pm_configure(&(esp_pm_config_t) {
