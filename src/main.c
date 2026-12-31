@@ -109,7 +109,8 @@ static void ui_start(uint8_t battery) {
     // renders in L8 into two ping-pong buffers: while one is being sent, it draws
     // the next strip into the other. display_flush() reduces them to 4bpp in place,
     // and the controller rotates the image
-    DMA_ATTR static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE];
+    DMA_ATTR __attribute__((aligned(16))) static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE];
+    static_assert(DISPLAY_DRAW_BUF_SIZE % 16 == 0, "gray4_pack() is slower if a buffer isn't aligned");
 
     display_init();
 
