@@ -1,5 +1,4 @@
 #include "it8951.h"
-#include "dirty_rects.h"
 #include "gray4.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -151,8 +150,12 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         .bpp = IT8951_COLOR_DEPTH_BPP_4BIT,
         .endianness = IT8951_ENDIANNESS_BIG,
     };
-    // Areas written since the last refresh
-    static dirty_rects_t dirty;
+    // Bounding box of what has been written since the last refresh. Only used if
+    // is_dirty. The IT8951 refreshes separate areas one after the other, ~0.7s each.
+    // The board draws ~1.2W meanwhile, and typically ~0.15W of that depends on the
+    // number of pixels, so one large refresh takes less energy than two small ones
+    static stRectangle_t dirty;
+    static bool is_dirty;
     // True while the previous strip is being sent
     static bool is_writing;
 
@@ -188,7 +191,8 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         gray4_pack(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8));
         is_ok = it8951_write_packed_pixels_begin(&it8951_hdlr, &img_info, &ui_rect, px_map, (uint32_t)w*h);
         is_writing = is_ok;
-        dirty_rects_add(&dirty, panel_rect);
+        dirty = is_dirty ? rectangle_union(&dirty, &panel_rect) : panel_rect;
+        is_dirty = true;
     }
 
     // Refresh the panel once, after the last strip of this render cycle
@@ -197,9 +201,9 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
             is_ok = it8951_write_packed_pixels_end(&it8951_hdlr);
             is_writing = false;
         }
-        is_ok = is_ok && it8951_display_areas(&it8951_hdlr, dirty.rects, dirty.count, IT8951_DISPLAY_MODE_GC16);
-        if(is_ok) ESP_LOGI(tag, "Refreshing %lu area(s)", dirty.count);
-        dirty.count = 0;
+        is_ok = is_ok && it8951_display_area(&it8951_hdlr, &dirty, IT8951_DISPLAY_MODE_GC16);
+        if(is_ok) ESP_LOGI(tag, "Refreshing %ux%u pixels", dirty.width, dirty.height);
+        is_dirty = false;
         // The panel is still refreshing, see display_finish()
     }
 

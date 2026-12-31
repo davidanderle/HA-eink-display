@@ -272,9 +272,10 @@ void it8951_pack_pixels(const stIT8951_ImageInfo_t *const img_info, const stRect
 bool it8951_write_packed_pixels(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const void *const ppixels, const uint32_t count);
 bool it8951_write_packed_pixels_begin(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const void *const ppixels, const uint32_t count);
 bool it8951_write_packed_pixels_end(stIT8951_Handler_t *hdlr);
-bool it8951_display_areas(stIT8951_Handler_t *hdlr, const stRectangle_t *const rects, uint32_t count, eIT8951_DisplayMode_t display_mode);
+bool it8951_display_area(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t display_mode);
 bool it8951_fill_rect(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t mode, uint8_t colour);
 uint32_t rectangle_get_area(const stRectangle_t *const rect);
+stRectangle_t rectangle_union(const stRectangle_t *const rect1, const stRectangle_t *const rect2);
 // Longest output of rectangle_to_string(), with the terminating 0
 #define RECTANGLE_STR_LEN (59)
 char *rectangle_to_string(const stRectangle_t *const rect, char *buff);

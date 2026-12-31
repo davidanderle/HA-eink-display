@@ -315,6 +315,17 @@ void app_main(void) {
     run_tests();
 }
 #else
+static void test_rectangle_union(void) {
+    const stRectangle_t a = {8, 100, 40, 20}, b = {1800, 4, 72, 40}, inner = {12, 104, 8, 8};
+    const stRectangle_t both = {8, 4, 1864, 116};
+    stRectangle_t r = rectangle_union(&a, &b);
+    TEST_ASSERT_EQUAL_MEMORY(&both, &r, sizeof(r));
+    r = rectangle_union(&b, &a);
+    TEST_ASSERT_EQUAL_MEMORY(&both, &r, sizeof(r));
+    r = rectangle_union(&inner, &a);
+    TEST_ASSERT_EQUAL_MEMORY(&a, &r, sizeof(r));
+}
+
 int main(void) {
     return run_tests();
 }

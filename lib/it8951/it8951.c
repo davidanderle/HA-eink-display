@@ -75,6 +75,21 @@ uint32_t rectangle_get_area(const stRectangle_t *const rect) {
     return rect->width * rect->height;
 }
 
+/// @brief Calculates the smallest rectangle that contains 2 others
+__attribute__((pure))
+stRectangle_t rectangle_union(const stRectangle_t *const rect1, const stRectangle_t *const rect2) {
+    const uint16_t x = rect1->x < rect2->x ? rect1->x : rect2->x;
+    const uint16_t y = rect1->y < rect2->y ? rect1->y : rect2->y;
+    const uint16_t right1 = rect1->x + rect1->width, right2 = rect2->x + rect2->width;
+    const uint16_t bottom1 = rect1->y + rect1->height, bottom2 = rect2->y + rect2->height;
+    return (stRectangle_t) {
+        .x = x,
+        .y = y,
+        .width  = (right1 > right2 ? right1 : right2) - x,
+        .height = (bottom1 > bottom2 ? bottom1 : bottom2) - y,
+    };
+}
+
 /// @brief Checks if 2 rectangles overlap
 /// @param rect1 Pointer to the first rectangle
 /// @param rect2 Pointer to the second rectangle
@@ -369,22 +384,18 @@ bool it8951_get_device_info(stIT8951_Handler_t *hdlr, stIT8951_DeviceInfo_t *con
     return true;
 }
 
-/// @brief Refreshes a set of areas on the panel from the frame buffer. The areas
-/// refresh in parallel, each on its own LuT engine.
+/// @brief Refreshes an area of the panel from the frame buffer. HRDY stays low until
+/// it's done, so several areas would refresh one after the other
 /// @param hdlr Pointer to the IT8951 handler
-/// @param rects Areas to refresh. They must not overlap
-/// @param count Number of areas. The IT8951 has 16 LuT engines
+/// @param rect Area to refresh
 /// @param display_mode Waveform to use
 /// @return True if the SPI transaction succeeded, false otherwise
-bool it8951_display_areas(stIT8951_Handler_t *hdlr, const stRectangle_t *const rects, uint32_t count, eIT8951_DisplayMode_t display_mode) {
-    assert(rects && count <= 16);
+bool it8951_display_area(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t display_mode) {
+    assert(rect);
     // An area may only be refreshed again once its previous refresh is over
-    bool status = it8951_wait_display_idle(hdlr);
-    for(uint32_t i = 0; i < count && status; i++) {
-        const uint16_t args[] = {rects[i].x, rects[i].y, rects[i].width, rects[i].height, display_mode};
-        status = send_command_args(hdlr, IT8951_COMMAND_DPY_AREA, args, ARRAY_LENGTH(args));
-    }
-    return status;
+    const uint16_t args[] = {rect->x, rect->y, rect->width, rect->height, display_mode};
+    return it8951_wait_display_idle(hdlr) &&
+           send_command_args(hdlr, IT8951_COMMAND_DPY_AREA, args, ARRAY_LENGTH(args));
 }
 
 /// @brief Fills the specified rectangle with a uniform color. 
