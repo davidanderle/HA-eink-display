@@ -4,9 +4,13 @@
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_log.h"
 
-// The UM ProS3 senses the LiPo voltage on IO10 through a 1/2 divider
+// The UM ProS3 senses the LiPo voltage on IO10 through a 442k/160k divider, so
+// 4.2V reads as 1.12V
 #define BATTERY_SENSE_GPIO (10)
-#define BATTERY_DIVIDER    (2)
+#define BATTERY_R_TOP      (442)
+#define BATTERY_R_BOTTOM   (160)
+// Measures up to 1.25V
+#define BATTERY_ATTEN      (ADC_ATTEN_DB_2_5)
 #define BATTERY_SAMPLES    (16)
 
 static adc_oneshot_unit_handle_t adc;
@@ -24,9 +28,9 @@ void battery_init(void) {
     if(adc_oneshot_io_to_channel(BATTERY_SENSE_GPIO, &unit, &channel) != ESP_OK ||
        adc_oneshot_new_unit(&(adc_oneshot_unit_init_cfg_t){ .unit_id = unit }, &adc) != ESP_OK ||
        adc_oneshot_config_channel(adc, channel, &(adc_oneshot_chan_cfg_t){
-           .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT }) != ESP_OK ||
+           .atten = BATTERY_ATTEN, .bitwidth = ADC_BITWIDTH_DEFAULT }) != ESP_OK ||
        adc_cali_create_scheme_curve_fitting(&(adc_cali_curve_fitting_config_t){
-           .unit_id = unit, .chan = channel, .atten = ADC_ATTEN_DB_12,
+           .unit_id = unit, .chan = channel, .atten = BATTERY_ATTEN,
            .bitwidth = ADC_BITWIDTH_DEFAULT }, &cali) != ESP_OK) {
         ESP_LOGE("BATT", "Failed to initialise the battery ADC");
         adc = NULL;
@@ -47,7 +51,7 @@ uint8_t battery_get_percent(void) {
     }
     if(n == 0) return 100;
 
-    const uint32_t vbat = (uint32_t)(sum_mv / n) * BATTERY_DIVIDER;
+    const uint32_t vbat = (uint32_t)(sum_mv / n) * (BATTERY_R_TOP + BATTERY_R_BOTTOM) / BATTERY_R_BOTTOM;
     if(vbat <= curve[0].mv) return 0;
     for(size_t i = 1; i < sizeof(curve)/sizeof(curve[0]); i++) {
         if(vbat <= curve[i].mv) {
