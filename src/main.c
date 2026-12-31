@@ -20,7 +20,6 @@
 // TODO: Using TinyUSB, an USB mass storage device should be implemented to
 // store json files that are displayed on the UI. This setup is rather involved.
 // TODO: Separate the IT8951 in a git submodule and add it as a library
-// TODO: Try to speed up compilation by removing unnecessary components
 // TODO: ESP32-S3/esptool has a bug that sometimes prevents the unit from
 // rebooting from the bootloader using the RTS/DTS pins (see here: 
 // https://github.com/espressif/arduino-esp32/issues/6762#issuecomment-1182821492)
