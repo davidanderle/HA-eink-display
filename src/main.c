@@ -164,10 +164,11 @@ static void handle_message(const char *msg, uint8_t battery) {
     if(timestamp > CLOCK_SET_AFTER) settimeofday(&(struct timeval) { .tv_sec = timestamp }, NULL);
     if(result != MODEL_UPDATED) return;
 
+    display_wake();
     ui_apply(model_get());
     show_battery(battery);
     // Partial updates leave faint ghosts behind, so refresh everything daily
-    if(strcmp(before, after) != 0) lv_obj_invalidate(lv_screen_active());
+    if(strcmp(before, after) != 0) display_refresh_all();
     render(true);
 }
 
@@ -206,6 +207,8 @@ static void ui_task(void *arg) {
             }
             handle_message(msg, battery);
             free(msg);
+            // If there was nothing to draw, ui_start() has left the IT8951 awake
+            display_finish();
             window = LV_MAX(window, lv_tick_ms() - start + ADV_REFRESHED_MS);
         } else if(!APP_DEEP_SLEEP) {
             battery = battery_get_percent();

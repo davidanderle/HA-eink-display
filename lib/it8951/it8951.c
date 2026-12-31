@@ -328,13 +328,11 @@ bool it8951_sleep(stIT8951_Handler_t *hdlr) {
     return it8951_wait_display_idle(hdlr) && send_command(hdlr, IT8951_COMMAND_SLEEP);
 }
 
-/// @brief Wakes the IT8951 from standby/sleep. Harmless if it is already active
+/// @brief Wakes the IT8951 from standby/sleep. Harmless if it is already active. It
+/// keeps HRDY low until it's ready, ~3.3ms, so the next command waits for that. The
+/// first refresh only starts ~25ms after this, so wake it as early as possible.
 bool it8951_wake(stIT8951_Handler_t *hdlr) {
-    if(!it8951_system_run(hdlr)) {
-        return false;
-    }
-    hdlr->delay_ms(10); // Let the clocks settle
-    return true;
+    return it8951_system_run(hdlr);
 }
 
 bool it8951_standby(stIT8951_Handler_t *hdlr) {

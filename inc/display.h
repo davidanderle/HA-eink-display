@@ -49,17 +49,26 @@
 #endif
 
 /// @brief Sets up the bus and the IT8951. The panel is cleared, unless the 
-/// IT8951 still has the image that's shown (see display_is_image_retained)
+/// IT8951 still has the image that's shown (see display_is_image_retained). It stays
+/// awake until display_finish()
 /// @return False if the IT8951 doesn't respond
 bool display_init(void);
+/// @brief Wakes the IT8951 up, without waiting for it. Drawing does this as well, but the
+/// first refresh only starts ~25ms after this. So call it as soon as it's known that
+/// there's something to draw, followed by lv_refr_now() and display_finish()
+void display_wake(void);
+/// @brief Makes the next refresh cover the whole panel, which removes the ghosts that
+/// partial refreshes leave behind. The IT8951 still has the pixels that didn't change
+void display_refresh_all(void);
 /// @brief Waits until the panel is refreshed and puts the IT8951 to sleep. Must be
 /// called after lv_refr_now(), which only starts the refresh. There's ~1s in between
 /// for work that doesn't use the display.
 /// @return Same as @ref display_is_ok
 bool display_finish(void);
-/// @brief True from the first change that's sent until display_finish()
+/// @brief True from the start of a refresh until display_finish()
 bool display_is_refreshing(void);
-/// @brief Re-initialises the IT8951 after an error and clears the panel
+/// @brief Re-initialises the IT8951 after an error and clears the panel. It stays awake
+/// until display_finish()
 bool display_recover(void);
 /// @brief False if the communication with the IT8951 has failed since the last
 /// display_init() or display_recover()

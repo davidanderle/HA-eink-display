@@ -34,6 +34,9 @@ static spi_device_handle_t spi;
 static esp_pm_lock_handle_t pm_lock;
 static bool is_ok = false;
 static bool is_awake = false;
+// The panel has been told to refresh, see display_finish()
+static bool is_refreshing = false;
+static bool is_full_refresh_due = false;
 
 static const gpio_num_t ncs = 34;
 static const gpio_num_t hrdy = 9;
@@ -128,7 +131,10 @@ static void set_awake(bool awake) {
     if(awake) {
         gpio_pulldown_en(hrdy);
         esp_pm_lock_acquire(pm_lock);
+        // Nothing else uses the bus, and this makes each short transfer ~7us faster
+        spi_device_acquire_bus(spi, portMAX_DELAY);
     } else {
+        spi_device_release_bus(spi);
         gpio_pulldown_dis(hrdy);
         esp_pm_lock_release(pm_lock);
     }
@@ -142,6 +148,16 @@ static void controller_sleep(void) {
     is_ok = is_ok && it8951_sleep(&it8951_hdlr);
 #endif
     set_awake(false);
+}
+
+void display_wake(void) {
+    if(!is_ok || is_awake) return;
+    set_awake(true);
+    is_ok = it8951_wake(&it8951_hdlr);
+}
+
+void display_refresh_all(void) {
+    is_full_refresh_due = true;
 }
 
 void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
@@ -177,18 +193,16 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         .height = w
     };
 
-    // The previous strip was sent while LVGL was rendering this one
+    // The previous strip is being sent while LVGL renders this one and it's packed
+    gray4_pack(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8));
     if(is_writing) {
         is_ok = it8951_write_packed_pixels_end(&it8951_hdlr);
         is_writing = false;
     }
-    if(is_ok && !is_awake) {
-        set_awake(true);
-        is_ok = it8951_wake(&it8951_hdlr);
-    }
+    display_wake();
     if(is_ok) {
-        // The IT8951 rotates the image while it's being loaded
-        gray4_pack(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8));
+        // The IT8951 rotates the image while it's being loaded. Each strip has to be a
+        // separate image: it hung when the whole screen was sent as a single one
         is_ok = it8951_write_packed_pixels_begin(&it8951_hdlr, &img_info, &ui_rect, px_map, (uint32_t)w*h);
         is_writing = is_ok;
         dirty = is_dirty ? rectangle_union(&dirty, &panel_rect) : panel_rect;
@@ -201,9 +215,11 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
             is_ok = it8951_write_packed_pixels_end(&it8951_hdlr);
             is_writing = false;
         }
+        if(is_full_refresh_due) dirty = it8951_hdlr.panel_area;
         is_ok = is_ok && it8951_display_area(&it8951_hdlr, &dirty, IT8951_DISPLAY_MODE_GC16);
         if(is_ok) ESP_LOGI(tag, "Refreshing %ux%u pixels", dirty.width, dirty.height);
-        is_dirty = false;
+        is_refreshing = is_ok;
+        is_full_refresh_due = is_dirty = false;
         // The panel is still refreshing, see display_finish()
     }
 
@@ -237,6 +253,8 @@ bool display_finish(void) {
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
     gpio_wakeup_disable(hrdy);
 
+    is_refreshing = false;
+
     controller_sleep();
     return is_ok;
 }
@@ -253,7 +271,9 @@ static bool controller_init(bool force_clear) {
         // It's unknown what the panel shows, so clear it to white
         is_ok = it8951_fill_rect(&it8951_hdlr, &it8951_hdlr.panel_area, IT8951_DISPLAY_MODE_INIT, 0xF);
     }
-    controller_sleep();
+    // Something is about to be drawn, and going to sleep and back takes ~170ms. So
+    // leave that to display_finish()
+    if(!is_ok) set_awake(false);
     return is_ok;
 }
 
@@ -325,7 +345,7 @@ bool display_recover(void) {
 }
 
 bool display_is_refreshing(void) {
-    return is_awake;
+    return is_refreshing;
 }
 
 bool display_is_ok(void) {
