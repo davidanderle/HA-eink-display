@@ -14,7 +14,7 @@
 // LVGL renders in L8 (1 byte per pixel), one strip of the screen at a time. The two
 // strips are in the internal RAM, as the PSRAM is several times slower
 #ifndef DISPLAY_DRAW_BUF_ROWS
-#define DISPLAY_DRAW_BUF_ROWS (32)
+#define DISPLAY_DRAW_BUF_ROWS (44)
 #endif
 #define DISPLAY_DRAW_BUF_SIZE (DISPLAY_UI_W*DISPLAY_DRAW_BUF_ROWS)
 
