@@ -17,6 +17,8 @@ CONFIG_ESP32S3_DATA_CACHE_32KB=y
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_FREERTOS_HZ=1000
+# Uses about as much energy as 160MHz, but gets back to sleep sooner
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
 # ESP-IDF itself is optimised for size, as parts of it run from the internal RAM.
 # The app and LVGL use -O3, see platformio.ini
