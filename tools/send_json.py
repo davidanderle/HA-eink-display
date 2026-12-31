@@ -17,6 +17,8 @@ SERVICE = "6ff79d5c-e899-4531-90d8-5cc8adcf65a2"
 CHARACTERISTIC = "6ff79d5d-e899-4531-90d8-5cc8adcf65a2"
 MAX_ATTRIBUTE = 512
 DATA_HEADER = 5
+# Wait for a reply to every nth frame, so that they don't pile up
+ACKNOWLEDGE_EVERY = 8
 ATT_HEADER = 3
 
 
@@ -25,6 +27,17 @@ def frames(message: bytes, frame_size: int):
     step = frame_size - DATA_HEADER
     for offset in range(0, len(message), step):
         yield struct.pack("<BI", 2, offset) + message[offset : offset + step]
+
+
+async def send(client, message: bytes) -> None:
+    """The reply to the last frame tells if the whole message is correct"""
+    characteristic = client.services.get_characteristic(CHARACTERISTIC)
+    # Missing from older firmware, or if the OS still remembers the services of that
+    can_skip = "write-without-response" in characteristic.properties
+    parts = list(frames(message, min(MAX_ATTRIBUTE, client.mtu_size - ATT_HEADER)))
+    for i, frame in enumerate(parts):
+        response = not can_skip or i % ACKNOWLEDGE_EVERY == 0 or i == len(parts) - 1
+        await client.write_gatt_char(characteristic, frame, response=response)
 
 
 def move_to_this_week(data: dict) -> None:
@@ -58,8 +71,7 @@ async def main(path: str, this_week: bool) -> None:
 
     async with BleakClient(device) as client:
         # The first write triggers the pairing
-        for frame in frames(message, min(MAX_ATTRIBUTE, client.mtu_size - ATT_HEADER)):
-            await client.write_gatt_char(CHARACTERISTIC, frame, response=True)
+        await send(client, message)
     print(f"Sent {len(message)} bytes")
 
 

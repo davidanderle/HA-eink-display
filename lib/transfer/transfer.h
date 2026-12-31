@@ -9,6 +9,9 @@
 //   START: 0x01 | version (u8) | message length (u32) | message CRC32 (u32)
 //   DATA:  0x02 | offset (u32) | bytes...
 // DATA frames must be sent in order. A START frame restarts the transfer.
+// The first write has to be acknowledged (it triggers the pairing), and the last one
+// too, as its reply tells if the message is complete and correct. Waiting for a reply to
+// each frame in between would only make it slower.
 #define TRANSFER_VERSION     (1)
 #define TRANSFER_FRAME_START (0x01)
 #define TRANSFER_FRAME_DATA  (0x02)

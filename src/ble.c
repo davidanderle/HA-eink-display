@@ -61,7 +61,7 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
                 .uuid = &gatt_svr_chr_custom_uuid.u,
                 .access_cb = gatt_svr_chr_access_custom,
                 // Writing without encryption makes the central pair first
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
                 .descriptors = (struct ble_gatt_dsc_def[]) {
                     {
                         .uuid = BLE_UUID16_DECLARE(BLE_UUID_DESC_CUSTOM_CHAR_NAME),
@@ -88,9 +88,9 @@ static int gatt_svr_dsc_access_custom(uint16_t conn_handle, uint16_t attr_handle
     return BLE_ATT_ERR_UNLIKELY;
 }
 
-// Receives a frame of a message, see transfer.h for the format. As the writes are
-// acknowledged, the central knows from the reply to the last frame whether the
-// whole message has been accepted.
+// Receives a frame of a message, see transfer.h for the format. If the last write is
+// acknowledged, the central knows from the reply whether the whole message has been
+// accepted.
 static int gatt_svr_chr_access_custom(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg) {
     if(ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_UNLIKELY;
@@ -185,6 +185,8 @@ static void ble_advertise(void) {
     }
 }
 
+// The connection interval is up to the central. TODO: Asking for 15ms instead of the 30ms
+// of macOS makes it faster, but then about 1 in 10 connections stalled for seconds
 /// @brief The NimBLE host executes this callback when a GAP event occurs. The
 /// application associates a GAP event callback with each connection that forms.
 /// @param e The type of event being signalled.
