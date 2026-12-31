@@ -50,6 +50,8 @@
 #define BATTERY_STEP_PERCENT (5)
 
 #define UI_TASK_STACK_SIZE   (16*1024)
+// Received messages that wait for the UI task
+#define RX_QUEUE_LEN         (4)
 
 static const char *tag = "main";
 static const char *const json_path = "/spiffs/ui_data.json";
@@ -218,10 +220,14 @@ void app_main(void) {
     model_load(json_path);
 
     battery_init();
-    QueueHandle_t rx_queue = xQueueCreate(4, sizeof(char*));
+
+    static StaticQueue_t rx_queue_ctrl;
+    static uint8_t rx_queue_storage[RX_QUEUE_LEN * sizeof(char*)];
+    QueueHandle_t rx_queue = xQueueCreateStatic(RX_QUEUE_LEN, sizeof(char*), rx_queue_storage, &rx_queue_ctrl);
+
     ble_init(rx_queue, ADV_INTERVAL_MS, battery_get_percent());
 
-    if(rx_queue == NULL || xTaskCreate(ui_task, "ui", UI_TASK_STACK_SIZE, rx_queue, 5, NULL) != pdPASS) {
-        ESP_LOGE(tag, "Failed to create the UI task");
-    }
+    static StaticTask_t ui_task_ctrl;
+    static StackType_t ui_task_stack[UI_TASK_STACK_SIZE];
+    xTaskCreateStatic(ui_task, "ui", UI_TASK_STACK_SIZE, rx_queue, 5, ui_task_stack, &ui_task_ctrl);
 }

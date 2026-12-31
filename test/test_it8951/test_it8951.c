@@ -165,6 +165,52 @@ void test_hrdy_timeout(void) {
     hrdy = true;
 }
 
+static const void *background_data;
+static size_t background_len;
+static bool background_ok;
+static bool mock_spi_write_begin(const void *tx, size_t len) {
+    TEST_ASSERT_FALSE(ncs);
+    background_data = tx;
+    background_len = len;
+    return background_ok;
+}
+static bool mock_spi_write_end(void) {
+    // The IT8951 must stay selected until everything is sent
+    TEST_ASSERT_FALSE(ncs);
+    background_data = NULL;
+    return true;
+}
+
+void test_background_write(void) {
+    uint8_t buff[64];
+    const uint8_t pixels[8] = {0};
+    const stIT8951_ImageInfo_t info = {.bpp = IT8951_COLOR_DEPTH_BPP_4BIT};
+    const stRectangle_t rect = {0, 0, 4, 4};
+    stIT8951_Handler_t h = hdlr;
+    h.panel_area = (stRectangle_t){0, 0, 16, 16};
+    h.spi_write_begin = mock_spi_write_begin;
+    h.spi_write_end = mock_spi_write_end;
+    _txdata = buff;
+
+    _txcount = 0;
+    background_ok = true;
+    TEST_ASSERT_TRUE(it8951_write_packed_pixels_begin(&h, &info, &rect, pixels, 16));
+    TEST_ASSERT_FALSE(ncs);
+    TEST_ASSERT_EQUAL_PTR(pixels, background_data);
+    TEST_ASSERT_EQUAL(sizeof(pixels), background_len);
+    TEST_ASSERT_TRUE(it8951_write_packed_pixels_end(&h));
+    TEST_ASSERT_TRUE(ncs);
+    TEST_ASSERT_NULL(background_data);
+    // LD_IMG_END comes last
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(((uint8_t[]){0x60, 0x00, 0x00, 0x22}), &buff[_txcount - 4], 4);
+
+    // The bus is released if the transfer can't start
+    _txcount = 0;
+    background_ok = false;
+    TEST_ASSERT_FALSE(it8951_write_packed_pixels_begin(&h, &info, &rect, pixels, 16));
+    TEST_ASSERT_TRUE(ncs);
+}
+
 void test_pack_pixels(eIT8951_ColorDepth_t bpp, stRectangle_t *rect, uint16_t *expected_out, uint32_t count){
     const uint32_t area = rectangle_get_area(rect);
     uint8_t *in_pixels = malloc(area*sizeof(*in_pixels));
@@ -227,6 +273,7 @@ static int run_tests(void) {
     RUN_TEST(test_write_data_multiple_args);
     RUN_TEST(test_read_data_multiple_args);
     RUN_TEST(test_hrdy_timeout);
+    RUN_TEST(test_background_write);
     RUN_TEST(test_pack_pixels_multiple_args);
 
     return UNITY_END();

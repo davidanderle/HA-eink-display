@@ -145,12 +145,14 @@ STATIC INLINE bool write_data(stIT8951_Handler_t *hdlr, const uint16_t *const da
 }
 
 /// @brief This method should be used for non-register data transfers, where the 
-/// monitoring of the HRDY pin is irrelevant. Used to transfer images
+/// monitoring of the HRDY pin is irrelevant. Used to transfer images. If it
+/// succeeds, @ref write_bytes_end must be called before anything else is sent
 /// @param hdlr Pointer to the IT8951 handler
-/// @param data Pre-formatted data bytes. Endianness depends on ImageInfo
+/// @param data Pre-formatted data bytes. Endianness depends on ImageInfo. Must 
+/// stay valid until @ref write_bytes_end
 /// @param count Number of bytes to write
-/// @return True if the SPI transaction succeeded, false otherwise
-STATIC INLINE bool write_bytes(stIT8951_Handler_t *hdlr, const uint8_t *const data, const int32_t count) {
+/// @return True if the transfer has started, false otherwise
+static bool write_bytes_begin(stIT8951_Handler_t *hdlr, const uint8_t *const data, const int32_t count) {
     assert(hdlr && data);
 
     const uint16_t preamble = __builtin_bswap16(IT8951_SPI_PREAMBLE_WRITE_DATA);
@@ -161,9 +163,24 @@ STATIC INLINE bool write_bytes(stIT8951_Handler_t *hdlr, const uint8_t *const da
     hdlr->set_ncs(0);
     const bool status = hdlr->spi_transcieve(&preamble, NULL, sizeof(preamble)) &&
                         hdlr->wait_hrdy() &&
-                        hdlr->spi_transcieve(data, NULL, count);
+                        (hdlr->spi_write_begin ? hdlr->spi_write_begin(data, count)
+                                               : hdlr->spi_transcieve(data, NULL, count));
+    if(!status) {
+        hdlr->set_ncs(1);
+    }
+    return status;
+}
+
+/// @brief Waits for the transfer started by @ref write_bytes_begin
+static bool write_bytes_end(stIT8951_Handler_t *hdlr) {
+    const bool status = hdlr->spi_write_end ? hdlr->spi_write_end() : true;
     hdlr->set_ncs(1);
     return status;
+}
+
+/// @brief Same as @ref write_bytes_begin, but waits for the end of the transfer
+STATIC INLINE bool write_bytes(stIT8951_Handler_t *hdlr, const uint8_t *const data, const int32_t count) {
+    return write_bytes_begin(hdlr, data, count) && write_bytes_end(hdlr);
 }
 
 /// @brief Sends a command with arguments
@@ -438,13 +455,28 @@ bool it8951_set_img_buff_base_address(stIT8951_Handler_t *hdlr, const uint32_t a
 /// @return True if the SPI transaction succeeded, false otherwise
 // TODO: Clarify that count is the number of pixels to write (padded)
 bool it8951_write_packed_pixels(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const void *const ppixels, const uint32_t count) {
+    return it8951_write_packed_pixels_begin(hdlr, img_info, rect, ppixels, count) &&
+           it8951_write_packed_pixels_end(hdlr);
+}
+
+/// @brief Same as @ref it8951_write_packed_pixels, but returns while the pixels are
+/// still being sent (if the handler supports it). If it succeeds, then ppixels must 
+/// stay untouched and no other function may be called until 
+/// @ref it8951_write_packed_pixels_end
+/// @return True if the transfer has started, false otherwise
+bool it8951_write_packed_pixels_begin(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const void *const ppixels, const uint32_t count) {
     assert(hdlr && img_info && rect && ppixels);
     // TODO: Other bpps are not yet supported
     assert(img_info->bpp == IT8951_COLOR_DEPTH_BPP_4BIT);
 
     return load_img_area_start(hdlr, img_info, rect) && 
-           write_bytes(hdlr, (uint8_t*)ppixels, count/2) && 
-           load_img_end(hdlr);
+           write_bytes_begin(hdlr, ppixels, count/2);
+}
+
+/// @brief Waits for the transfer started by @ref it8951_write_packed_pixels_begin
+/// @return True if all the pixels were sent, false otherwise
+bool it8951_write_packed_pixels_end(stIT8951_Handler_t *hdlr) {
+    return write_bytes_end(hdlr) && load_img_end(hdlr);
 }
 
 // TODO: Although BMP files naturally have padding and are already packed, these
@@ -536,7 +568,7 @@ void it8951_pack_pixels(const stIT8951_ImageInfo_t *const img_info, const stRect
     const uint32_t pix_per_word = 2*it8951_get_pixel_per_byte(img_info->bpp);
     const uint32_t start_pad    = rect->x % pix_per_word;
     // Rows are padded to a whole number of words at both ends
-    const uint32_t word_per_row = (start_pad + rect->width + pix_per_word - 1)/pix_per_word;
+    const uint32_t word_per_row = DIV_ROUND_UP(start_pad + rect->width, pix_per_word);
     *word_cnt = word_per_row*rect->height;
 
     // Ensure that the padding is zeroed out

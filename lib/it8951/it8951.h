@@ -9,6 +9,10 @@
 
 #define IS_WITHIN_RANGE(x, low, high) ((x) >= (low) && (x) <= (high))
 #define ARRAY_LENGTH(arr) (sizeof(arr) / sizeof(arr[0]))
+// Integer division rounded up, i.e. ceil(n/d). n must not be negative
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+// Rounds n up to a multiple of m. n must not be negative
+#define ROUND_UP(n, m) (DIV_ROUND_UP(n, m) * (m))
 
 // TODO: Consider storing all the enums as a byte swapped version to save some 
 // clock cycles at transmission 
@@ -232,6 +236,12 @@ typedef struct stIT8951_Handler {
     /// SPI mode here. Note: if either of the txdata, rxdata pointers are null,
     /// the transcieve function must discard the corresponding data
     bool (*spi_transcieve)(const void *txdata, void *rxdata, size_t len);
+    /// @brief Optional pair that sends an image in the background. Leave them NULL
+    /// to block in spi_transcieve instead. spi_write_begin starts sending, and the 
+    /// data stays untouched until spi_write_end, which waits for it to finish. If 
+    /// spi_write_begin fails, then nothing may be left in progress.
+    bool (*spi_write_begin)(const void *txdata, size_t len);
+    bool (*spi_write_end)(void);
     /// @brief Pointer to the function that sets the nCS GPIO to the required
     /// state.
     void (*set_ncs)(bool state);
@@ -260,6 +270,8 @@ bool it8951_wake(stIT8951_Handler_t *hdlr);
 bool it8951_wait_display_idle(stIT8951_Handler_t *hdlr);
 void it8951_pack_pixels(const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const uint8_t *const in_pix, uint16_t *const out_words, /*out*/ uint32_t *word_cnt);
 bool it8951_write_packed_pixels(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const void *const ppixels, const uint32_t count);
+bool it8951_write_packed_pixels_begin(stIT8951_Handler_t *hdlr, const stIT8951_ImageInfo_t *const img_info, const stRectangle_t *const rect, const void *const ppixels, const uint32_t count);
+bool it8951_write_packed_pixels_end(stIT8951_Handler_t *hdlr);
 bool it8951_display_areas(stIT8951_Handler_t *hdlr, const stRectangle_t *const rects, uint32_t count, eIT8951_DisplayMode_t display_mode);
 bool it8951_fill_rect(stIT8951_Handler_t *hdlr, const stRectangle_t *const rect, eIT8951_DisplayMode_t mode, uint8_t colour);
 uint32_t rectangle_get_area(const stRectangle_t *const rect);

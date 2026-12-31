@@ -12,7 +12,23 @@
 #include "display.h"
 
 static const char *tag = "DISPLAY";
-static stIT8951_Handler_t it8951_hdlr;
+
+static bool it8951_transcieve(const void *txdata, void *rxdata, size_t len);
+static bool it8951_write_begin(const void *txdata, size_t len);
+static bool it8951_write_end(void);
+static void it8951_delay_ms(uint32_t ms);
+static void it8951_set_ncs(bool state);
+static void it8951_wait_hrdy(void);
+
+static stIT8951_Handler_t it8951_hdlr = {
+    .spi_transcieve  = it8951_transcieve,
+    .spi_write_begin = it8951_write_begin,
+    .spi_write_end   = it8951_write_end,
+    .set_ncs         = it8951_set_ncs,
+    .wait_hrdy       = it8951_wait_hrdy,
+    .delay_ms        = it8951_delay_ms,
+    .vcom_mv         = DISPLAY_VCOM_MV,
+};
 static spi_device_handle_t spi;
 // Light sleep would miss the edges of HRDY, so it's blocked during an update
 static esp_pm_lock_handle_t pm_lock;
@@ -32,23 +48,19 @@ static const gpio_num_t spi_clk = 36;
     _a < _b ? _a : _b;       \
 })
 
-// Max DMA transfer byte length on the ESP32-S3 is (1<<18)/8=32768. In a single 
-// transaction, the maximum amount of bytes we may want to tx is a full image at
-// 4bpp: 1872*1404/2. Therefore an SPI queue size of 
-// ceil((1872*1404/2)/32768)=41 can utilize the SPI+DMA fully.
+// Packed 4bpp copy of the rotated partial buffer that is sent to the IT8951
+#define GRAY4_BUFF_SIZE (DISPLAY_DRAW_BUF_SIZE/2)
+EXT_RAM_BSS_ATTR static uint8_t gray4_buff[GRAY4_BUFF_SIZE] __attribute__((aligned(64)));
+
+// Max DMA transfer byte length on the ESP32-S3 is (1<<18)/8=32768, so gray4_buff
+// is sent in several transactions. The queue can hold all of them, so the CPU is
+// free until the end.
 #define SPI_MAX_TRANSFER_SIZE (SPI_LL_DMA_MAX_BIT_LEN/8)
-// TODO: This needs a generic ROUND_UP macro
-#define SPI_QUEUE_SIZE (((DISPLAY_HOR_RES*DISPLAY_VER_RES)/(SPI_MAX_TRANSFER_SIZE*2ull))+1)
+#define SPI_QUEUE_SIZE DIV_ROUND_UP(GRAY4_BUFF_SIZE, SPI_MAX_TRANSFER_SIZE)
 static_assert(SPI_MAX_TRANSFER_SIZE*8 == SPI_LL_DMA_MAX_BIT_LEN, "SPI_LL_DMA_MAX_BIT_LEN must be a whole number of bytes");
 static_assert(DISPLAY_UI_H % 4 == 0, "UI height must be a multiple of 4 for the IT8951 x alignment");
 
 static bool it8951_transcieve(const void *txdata, void *rxdata, size_t len) {
-    // TODO: Could keep the CS active between transmissions! Would allow lower 
-    // power consumption .flags = SPI_TRANS_CS_KEEP_ACTIVE
-    // TODO: Is there a speed/power gain by using the .tx_data, .rx_data and 
-    // .flags = SPI_TRANS_USE_RXDATA | SPI_TRANS_USE_TXDATA for len <= 4?
-    // TODO: Implement queues to speed things up!
-
     int32_t bit_size = len*8;
     uint32_t ptr_off = 0;
     bool status = true;
@@ -63,6 +75,45 @@ static bool it8951_transcieve(const void *txdata, void *rxdata, size_t len) {
         ptr_off += bit_to_tx/8;
     }
     return status;
+}
+
+// Transactions in the SPI queue. Only accessed from the UI task
+static uint32_t spi_pending;
+
+static bool it8951_write_end(void) {
+    bool status = true;
+    // Collect all of them, even after an error
+    for(; spi_pending > 0; spi_pending--) {
+        spi_transaction_t *done;
+        status = spi_device_get_trans_result(spi, &done, portMAX_DELAY) == ESP_OK && status;
+    }
+    gpio_intr_enable(hrdy);
+    return status;
+}
+
+static bool it8951_write_begin(const void *txdata, size_t len) {
+    static spi_transaction_t trans[SPI_QUEUE_SIZE];
+    if(len > SPI_QUEUE_SIZE*SPI_MAX_TRANSFER_SIZE) return false;
+
+    // HRDY keeps toggling while the IT8951 takes the pixels. Its interrupts would
+    // use up all the CPU time that the queue frees up
+    gpio_intr_disable(hrdy);
+
+    for(size_t off = 0; off < len; off += SPI_MAX_TRANSFER_SIZE) {
+        spi_transaction_t *t = &trans[spi_pending];
+        *t = (spi_transaction_t) {
+            .length = 8*min((size_t)SPI_MAX_TRANSFER_SIZE, len - off),
+            .tx_buffer = (const uint8_t*)txdata + off,
+            // Otherwise the driver copies the data to the internal RAM first
+            .flags = SPI_TRANS_DMA_USE_PSRAM,
+        };
+        if(spi_device_queue_trans(spi, t, portMAX_DELAY) != ESP_OK) {
+            it8951_write_end();
+            return false;
+        }
+        spi_pending++;
+    }
+    return true;
 }
 
 static void it8951_set_ncs(bool state) {
@@ -113,9 +164,6 @@ static void controller_sleep(void) {
     set_awake(false);
 }
 
-// Packed 4bpp copy of the rotated partial buffer that is sent to the IT8951
-EXT_RAM_BSS_ATTR static uint8_t gray4_buff[DISPLAY_DRAW_BUF_SIZE/2];
-
 // Rotates the L8 partial render (w x h) into a packed 4bpp image of h x w
 // pixels (UI x -> panel -y, UI y -> panel x). The source is read in tiles of 
 // 16 rows so that the cache lines of the PSRAM source stay hot.
@@ -142,6 +190,8 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     };
     // Areas written since the last refresh
     static dirty_rects_t dirty;
+    // True while gray4_buff is being sent
+    static bool is_writing;
 
     const int32_t w = lv_area_get_width(area);
     const int32_t h = lv_area_get_height(area);
@@ -153,18 +203,28 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         .height = w
     };
 
+    // The previous chunk was sent while LVGL was rendering this one
+    if(is_writing) {
+        is_ok = it8951_write_packed_pixels_end(&it8951_hdlr);
+        is_writing = false;
+    }
     if(is_ok && !is_awake) {
         set_awake(true);
         is_ok = it8951_wake(&it8951_hdlr);
     }
     if(is_ok) {
         l8_to_rotated_gray4(px_map, w, h, lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_L8), gray4_buff);
-        is_ok = it8951_write_packed_pixels(&it8951_hdlr, &img_info, &rect, gray4_buff, (uint32_t)w*h);
+        is_ok = it8951_write_packed_pixels_begin(&it8951_hdlr, &img_info, &rect, gray4_buff, (uint32_t)w*h);
+        is_writing = is_ok;
         dirty_rects_add(&dirty, rect);
     }
 
     // Refresh the panel once, after the last chunk of this render cycle
     if(lv_display_flush_is_last(disp)) {
+        if(is_writing) {
+            is_ok = it8951_write_packed_pixels_end(&it8951_hdlr);
+            is_writing = false;
+        }
         is_ok = is_ok && it8951_display_areas(&it8951_hdlr, dirty.rects, dirty.count, IT8951_DISPLAY_MODE_GC16);
         if(is_ok) ESP_LOGI(tag, "Refreshed %lu area(s)", dirty.count);
         dirty.count = 0;
@@ -185,7 +245,7 @@ void IRAM_ATTR display_rounder(lv_event_t *e) {
     lv_area_t * area = lv_event_get_param(e);
     area->y1 =   area->y1    & ~0b11;
     // y2 is an inclusive pixel bound!
-    area->y2 = ((area->y2+4) & ~0b11)-1;
+    area->y2 = ROUND_UP(area->y2 + 1, 4) - 1;
 }
 
 static bool controller_init(bool force_clear) {
@@ -233,7 +293,8 @@ bool display_init(void) {
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
         .intr_type = GPIO_INTR_POSEDGE,
     });
-    hrdy_semaphore = xSemaphoreCreateBinary();
+    static StaticSemaphore_t hrdy_semaphore_ctrl;
+    hrdy_semaphore = xSemaphoreCreateBinaryStatic(&hrdy_semaphore_ctrl);
     gpio_install_isr_service(0);
     gpio_isr_handler_add(hrdy, hrdy_isr, (void*)hrdy_semaphore);
 
@@ -247,6 +308,8 @@ bool display_init(void) {
     }, SPI_DMA_CH_AUTO));
 
     ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &(spi_device_interface_config_t){
+        // TODO: The max of the IT8951 is 24MHz, but the divider can only do 80/3=26.7MHz
+        // (used for this setting) or 80/4=20MHz
         .clock_speed_hz = 24000000,
         .mode = 0,
         .spics_io_num = -1, // Controlled externally
@@ -255,14 +318,6 @@ bool display_init(void) {
         .post_cb = NULL,
         .flags = 0,
     }, &spi));
-
-    it8951_hdlr = (stIT8951_Handler_t) {
-        .spi_transcieve = it8951_transcieve,
-        .set_ncs        = it8951_set_ncs,
-        .wait_hrdy      = it8951_wait_hrdy,
-        .delay_ms       = it8951_delay_ms,
-        .vcom_mv        = DISPLAY_VCOM_MV,
-    };
     return controller_init(false);
 }
 
