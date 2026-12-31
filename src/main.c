@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
+#include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -43,6 +44,9 @@
 // Limit on the total awake time, in case HA doesn't disconnect
 #define MAX_AWAKE_MS         (120*1000)
 #define ADV_INTERVAL_MS      (APP_DEEP_SLEEP ? 100 : 250)
+
+// Enables the regulator of the ProS3's RGB LED. Nothing on the board pulls this pin
+#define LED_PWR_EN_GPIO      (17)
 
 #define BATTERY_PERIOD_MS    (60*1000)
 // The battery's ADC reading is noisy, so don't refresh the panel for less
@@ -211,6 +215,14 @@ void app_main(void) {
         .light_sleep_enable = true,
     }));
     
+    // The LED draws current even when it's dark, so keep it off, in light sleep too
+    gpio_config(&(gpio_config_t) {
+        .pin_bit_mask = (1ULL << LED_PWR_EN_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+    });
+    gpio_set_level(LED_PWR_EN_GPIO, false);
+    gpio_sleep_sel_dis(LED_PWR_EN_GPIO);
+
     // SPI Flash File System. Stores the data shown on the UI, received thru BLE
     esp_err_t err = esp_vfs_spiffs_register(&(esp_vfs_spiffs_conf_t) {
       .base_path = "/spiffs",

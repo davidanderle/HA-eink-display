@@ -124,8 +124,15 @@ static bool it8951_wait_hrdy(void) {
 static void set_awake(bool awake) {
     if(awake == is_awake) return;
     is_awake = awake;
-    if(awake) esp_pm_lock_acquire(pm_lock);
-    else      esp_pm_lock_release(pm_lock);
+    // The pull-down makes an unpowered board look busy. HRDY is high while the
+    // IT8951 sleeps though, so the pull-down would draw ~70uA all the time
+    if(awake) {
+        gpio_pulldown_en(hrdy);
+        esp_pm_lock_acquire(pm_lock);
+    } else {
+        gpio_pulldown_dis(hrdy);
+        esp_pm_lock_release(pm_lock);
+    }
 }
 
 /// @brief Puts the IT8951 to sleep, once the panel has finished refreshing
@@ -272,7 +279,7 @@ bool display_init(void) {
     gpio_config(&(gpio_config_t){
         .pin_bit_mask = (1ULL << hrdy),
         .mode = GPIO_MODE_INPUT,
-        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        // Has a pull-down while it's in use, see set_awake()
         .intr_type = GPIO_INTR_HIGH_LEVEL,
     });
     // Only used while waiting, see it8951_wait_hrdy()
