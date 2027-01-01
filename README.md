@@ -2,7 +2,7 @@
 - LVGL can render any objects on the E-Ink screen through the IT8951
 - HA ESPHome BLE Proxy ready to send data
 - PC to ProS3 BLE data exchange works
-- The UI shows the JSON received over an encrypted BLE link. The last data is saved to SPIFFS
+- The UI shows the JSON received over BLE, encrypted with a key that's shared by scanning a QR code. The last data is saved to SPIFFS
 - Only the changed parts of the panel are refreshed
 - The IT8951 sleeps between updates, and the ESP32 light or deep sleeps
 - HACS component is being prepared [here](https://github.com/davidanderle/HA-eink-display-HACS) (no clue what I'm doing): 
@@ -52,6 +52,20 @@ pio run -t nobuild -t upload
 
 ESP-IDF settings are in `sdkconfig.defaults`, and those only for `um_pros3_battery` in `sdkconfig.battery`. Delete the generated `sdkconfig.um_pros3*` files after changing it.
 
+# Pairing and the BOOT button
+Until it's paired, the display shows a QR code. Add the display in HA, and scan the code when HA asks for it. HA then sends it a random key, and from then on the display only accepts messages that are encrypted with that key. What it advertises is encrypted too. The QR code is different after each reset, and it's useless once the display is paired.
+
+Once the firmware is running, `BOOT` is an ordinary button:
+
+| Press | Not paired | Paired |
+|---|---|---|
+| Short | Switches between the QR code and the last data | Asks HA for an update |
+| 5 s | Shows a new QR code | Forgets the key, and shows a QR code |
+
+With `um_pros3_battery` a press wakes the display up too. For a long one keep holding it until the QR code appears.
+
+You can't lock yourself out. New firmware can always be uploaded over USB, paired or not, as nothing is burned into the chip. Uploading keeps the key. `pio run -t erase` removes everything, including the key. The other side of this is that whoever can connect to the USB port can read the key from the flash.
+
 # Sending data
 The [Home Assistant integration](https://github.com/davidanderle/HA-eink-display-HACS) does this for you. The rest of this section is about the format.
 
@@ -64,12 +78,14 @@ The message is a JSON object, see [example_ble_data.json](example_ble_data.json)
 As a BLE attribute holds 512 bytes at most, the message is sent in frames, described in [transfer.h](lib/transfer/transfer.h). To send one from a PC:
 ```
 python3 -m venv .venv
-.venv/bin/python -m pip install bleak
-.venv/bin/python tools/send_json.py example_ble_data.json --this-week
+.venv/bin/python -m pip install bleak cryptography
+.venv/bin/python tools/send_json.py example_ble_data.json --this-week --setup-key "<key below the QR code>"
 ```
-The first two lines are only needed once.
+This pairs the display with the PC instead of HA, and prints the key to use from then on with `--key`. The key below the QR code is in the USB log too. Hold `BOOT` for 5 s to give the display back to HA.
 
-The device advertises its battery level in [BTHome](https://bthome.io/) format. The packet ID in it changes with each wake-up, which can trigger HA to connect if it has new data.
+The messages are encrypted with AES-256-GCM, see [secure.h](inc/secure.h). Each has a counter that must be higher than the last one, so a recorded message can't be sent again. The reply to the last frame is the ATT error 0x81 if the key is wrong, and 0x82 if the counter is too low.
+
+The device advertises its battery level in [BTHome](https://bthome.io/) format. Each wake-up changes the packet ID, or the counter if it's encrypted, which can trigger HA to connect if it has new data. A short press of `BOOT` is advertised as a button event for 10 s.
 
 It also advertises when the panel was last refreshed, which HA shows as a timestamp sensor. The display learns the time from `timestamp` in the messages (Unix time in seconds, `{{ now().timestamp() | int }}` in HA), so include it in each one. A new `timestamp` alone doesn't refresh the panel, but `updated` does, as it's on the screen.
 
@@ -84,8 +100,7 @@ The advertisement also has an error code, as a BTHome count (0 if all is fine). 
 | 5 | battery | The battery can't be measured | At a reset |
 | 6 | restart | It has restarted after a crash or a voltage drop | With the next valid message |
 | 7 | no data | Nothing valid has arrived for 25 hours | With the next valid message |
-
-Pairing is "Just Works", so the link is encrypted but anyone nearby can pair.
+| 8 | not paired | HA doesn't have the key | Once it's paired |
 
 # IT8951 power
 | State between updates | Image kept in the IT8951 | Next update |

@@ -48,7 +48,8 @@
 #error "Cutting the power needs a load switch, set DISPLAY_PWR_EN_GPIO"
 #endif
 
-/// @brief Sets up the bus and the IT8951. The panel is cleared, unless the 
+/// @brief Sets up the bus and the IT8951. The ISR service of the GPIOs has to be installed.
+/// The panel is cleared, unless the
 /// IT8951 still has the image that's shown (see display_is_image_retained). It stays
 /// awake until display_finish()
 /// @return False if the IT8951 doesn't respond

@@ -82,6 +82,11 @@ void ui_set_events(int row, int person, const char * const titles[UI_CHIPS]);
 /// @param code 0 if there's none
 void ui_set_error(int code, const char * name);
 
+/// @brief Shows the setup key as a QR code, instead of the data
+void ui_show_setup(const char * key);
+/// @brief Shows the data again
+void ui_hide_setup(void);
+
 void ui_init(void);
 /// @brief Shows the data received from HA. See example_ble_data.json
 void ui_apply(const cJSON * data);

@@ -277,7 +277,6 @@ bool display_finish(void) {
     esp_pm_lock_release(pm_lock);
     is_ok = is_ok && it8951_wait_hrdy();
     esp_pm_lock_acquire(pm_lock);
-    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
     gpio_wakeup_disable(hrdy);
 
     // A refresh draws the most power, so a weak supply would fail during that
@@ -335,14 +334,14 @@ bool display_init(void) {
         .pin_bit_mask = (1ULL << hrdy),
         .mode = GPIO_MODE_INPUT,
         // Has a pull-down while it's in use, see set_awake()
-        .intr_type = GPIO_INTR_HIGH_LEVEL,
     });
-    // Only used while waiting, see it8951_wait_hrdy()
-    gpio_intr_disable(hrdy);
     static StaticSemaphore_t hrdy_semaphore_ctrl;
     hrdy_semaphore = xSemaphoreCreateBinaryStatic(&hrdy_semaphore_ctrl);
-    gpio_install_isr_service(0);
     gpio_isr_handler_add(hrdy, hrdy_isr, (void*)hrdy_semaphore);
+    // That has enabled it, but it's only used while waiting, see it8951_wait_hrdy(). The type
+    // comes last, as the level would trigger it forever while there's no handler
+    gpio_intr_disable(hrdy);
+    gpio_set_intr_type(hrdy, GPIO_INTR_HIGH_LEVEL);
 
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &(spi_bus_config_t){
         .miso_io_num = spi_miso,

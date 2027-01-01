@@ -76,3 +76,5 @@ CONFIG_BT_NIMBLE_NVS_PERSIST=y
 CONFIG_BT_NIMBLE_MAX_BONDS=8
 # Fits a whole 512 byte frame in a single packet
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
+# The messages are decrypted, and the key is saved, in this task
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144

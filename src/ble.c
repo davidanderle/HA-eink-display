@@ -1,4 +1,5 @@
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -11,6 +12,7 @@
 #include "services/bas/ble_svc_bas.h"
 #include "app_error.h"
 #include "ble.h"
+#include "secure.h"
 #include "transfer.h"
 #include "esp_attr.h"
 
@@ -18,6 +20,14 @@
 #define BLE_UUID_DESC_CUSTOM_CHAR_NAME (0x2901)
 // https://bthome.io/format
 #define BLE_UUID_BTHOME (0xFCD2)
+// Replies to the last frame. The range for applications starts at 0x80
+#define ATT_ERR_WRONG_KEY (0x81)
+#define ATT_ERR_OLD       (0x82)
+// A message takes a few seconds at most, even if the signal is weak. Nobody else can connect
+// meanwhile, so don't wait for longer
+#define CONNECTION_TIMEOUT_MS (30*1000)
+// HA takes everything within this time as the same press
+#define BUTTON_ANNOUNCED_US (10*1000*1000)
 
 /* Static variables */
 static const char *tag = "BLE";
@@ -28,6 +38,10 @@ static volatile bool is_connected;
 // Unix time, or 0 if it's unknown. Reported after waking up from deep sleep too
 static RTC_DATA_ATTR uint32_t last_refresh;
 static volatile uint8_t advertised_error;
+// When the button was pressed [us], or 0 if that was announced long enough
+static volatile int64_t button_pressed_at;
+static struct ble_npl_callout connection_timeout;
+static uint16_t connection;
 // Only accessed from the NimBLE host task
 static transfer_t transfer;
 
@@ -62,8 +76,8 @@ static const struct ble_gatt_svc_def gatt_svr_svcs[] = {
             {
                 .uuid = &gatt_svr_chr_custom_uuid.u,
                 .access_cb = gatt_svr_chr_access_custom,
-                // Writing without encryption makes the central pair first
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
+                // The messages are encrypted, see secure.h, so the connection doesn't have to be
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
                 .descriptors = (struct ble_gatt_dsc_def[]) {
                     {
                         .uuid = BLE_UUID16_DECLARE(BLE_UUID_DESC_CUSTOM_CHAR_NAME),
@@ -90,6 +104,36 @@ static int gatt_svr_dsc_access_custom(uint16_t conn_handle, uint16_t attr_handle
     return BLE_ATT_ERR_UNLIKELY;
 }
 
+/// @return Error code for the reply
+static int handle_transfer(void) {
+    ble_event_t event = { .type = BLE_EVENT_MESSAGE };
+    const secure_result_t result = secure_open(&transfer, &event.msg);
+    transfer_reset(&transfer);
+    app_error_report(ERROR_TRANSFER, result == SECURE_FAILED);
+    switch(result) {
+        case SECURE_MESSAGE:
+            break;
+        case SECURE_PAIRED:
+            event.type = BLE_EVENT_PAIRED;
+            app_error_report(ERROR_NOT_PAIRED, false);
+            break;
+        case SECURE_WRONG_KEY:
+            return ATT_ERR_WRONG_KEY;
+        case SECURE_OLD:
+            ESP_LOGW(tag, "Old message");
+            return ATT_ERR_OLD;
+        default:
+            return BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if(!xQueueSend(rx_queue, &event, 0)) {
+        ESP_LOGE(tag, "Failed to queue message");
+        free(event.msg);
+        return BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    ESP_LOGI(tag, "Message received");
+    return 0;
+}
+
 // Receives a frame of a message, see transfer.h for the format. If the last write is
 // acknowledged, the central knows from the reply whether the whole message has been
 // accepted.
@@ -104,19 +148,11 @@ static int gatt_svr_chr_access_custom(uint16_t conn_handle, uint16_t attr_handle
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
 
-    char *msg = NULL;
-    switch(transfer_feed(&transfer, frame, len, &msg)) {
+    switch(transfer_feed(&transfer, frame, len)) {
         case TRANSFER_IN_PROGRESS:
             return 0;
         case TRANSFER_DONE:
-            app_error_report(ERROR_TRANSFER, false);
-            if(!xQueueSend(rx_queue, &msg, 0)) {
-                ESP_LOGE(tag, "Failed to queue message");
-                free(msg);
-                return BLE_ATT_ERR_INSUFFICIENT_RES;
-            }
-            ESP_LOGI(tag, "Message received");
-            return 0;
+            return handle_transfer();
         default:
             ESP_LOGE(tag, "Invalid frame, transfer aborted");
             app_error_report(ERROR_TRANSFER, true);
@@ -127,38 +163,77 @@ static int gatt_svr_chr_access_custom(uint16_t conn_handle, uint16_t attr_handle
 /// @brief Sets what's advertised. It also takes effect while advertising
 static bool set_adv_data(void) {
     const char *name = ble_svc_gap_device_name();
-
-    // HA shows this as a BTHome sensor, but more importantly the ever changing 
-    // packet ID ensures that HA's Bluetooth callback fires after each wake-up
-    // (unchanged advertisements are filtered out).
-    static RTC_DATA_ATTR uint8_t packet_id;
+    const bool is_paired = secure_is_paired();
     advertised_error = app_error_get();
-    // The object IDs have to be in ascending order
-    const uint8_t bthome[] = {
-        BLE_UUID_BTHOME & 0xFF, BLE_UUID_BTHOME >> 8,
-        0x44,               // BTHome v2, not encrypted, irregular updates
-        0x00, packet_id++,
-        0x01, ble_svc_bas_battery_level_get(),
-        0x09, advertised_error, // A count, as BTHome has no type for this
-        0x50, last_refresh, last_refresh >> 8, last_refresh >> 16, last_refresh >> 24,
-    };
+
+    // HA shows these as sensors. The object IDs have to be in ascending order
+    static RTC_DATA_ATTR uint8_t packet_id;
+    uint8_t objects[16];
+    size_t len = 0;
+    #define ADD(...) do { \
+        const uint8_t bytes_[] = { __VA_ARGS__ }; \
+        memcpy(&objects[len], bytes_, sizeof(bytes_)); \
+        len += sizeof(bytes_); \
+    } while(0)
+    // HA's Bluetooth callback only fires if something has changed, and that has to happen
+    // after each wake-up. Once it's encrypted, the counter takes care of that
+    if(!is_paired) ADD(0x00, packet_id++);
+    ADD(0x01, ble_svc_bas_battery_level_get());
+    ADD(0x09, advertised_error); // A count, as BTHome has no type for this
+    // HA may not hear each one, so don't let another change replace it at once
+    if(button_pressed_at && esp_timer_get_time() - button_pressed_at > BUTTON_ANNOUNCED_US) button_pressed_at = 0;
+    if(button_pressed_at) ADD(0x3A, 0x01);
     // Leave the last refresh out while it's unknown
-    const uint8_t bthome_len = last_refresh ? sizeof(bthome) : sizeof(bthome) - 5;
+    if(last_refresh) ADD(0x50, last_refresh, last_refresh >> 8, last_refresh >> 16, last_refresh >> 24);
+
+    // BTHome v2, irregular updates, encrypted or not
+    uint8_t bthome[3 + sizeof(objects) + SECURE_ADV_OVERHEAD] = {
+        BLE_UUID_BTHOME & 0xFF, BLE_UUID_BTHOME >> 8, is_paired ? 0x45 : 0x44
+    };
+    if(is_paired) {
+        uint8_t addr[6], written[6];
+        ble_hs_id_copy_addr(own_addr_type, addr, NULL);
+        for(int i = 0; i < 6; i++) written[i] = addr[5 - i];
+        if(!secure_seal_adv(written, bthome[2], objects, len, &bthome[3])) return false;
+        len += SECURE_ADV_OVERHEAD;
+    } else {
+        memcpy(&bthome[3], objects, len);
+    }
 
     // Set the advertisement data (31 bytes max)
-    int rc = ble_gap_adv_set_fields(&(struct ble_hs_adv_fields){
+    struct ble_hs_adv_fields fields = {
         // Discoverability in forthcoming advertisement and BLE-only (no
         // Bluetooth Basic Rate (BR) or Enhanced Data Rate (EDR))
         .flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP,
         .svc_data_uuid16 = bthome,
-        .svc_data_uuid16_len = bthome_len,
-        .name = (uint8_t*)name,
-        .name_len = strlen(name),
-        .name_is_complete = true,
-    });
+        .svc_data_uuid16_len = 3 + len,
+    };
+    // The name doesn't fit next to the encrypted data, but HA only needs it for finding a
+    // new display
+    if(!is_paired) {
+        fields.name = (const uint8_t*)name;
+        fields.name_len = strlen(name);
+        fields.name_is_complete = true;
+    }
+    int rc = ble_gap_adv_set_fields(&fields);
     if(rc != 0) {
         ESP_LOGE(tag, "error setting advertisement data; rc=%d", rc);
+        return false;
     }
+
+    // Set the scan response data (doesn't fit inside the advertisement data)
+    fields = (struct ble_hs_adv_fields) {
+        .uuids128 = &gatt_svr_svc_custom_uuid,
+        .num_uuids128 = 1,
+        .uuids128_is_complete = true,
+    };
+    if(is_paired) {
+        fields.name = (const uint8_t*)name;
+        fields.name_len = strlen(name);
+        fields.name_is_complete = true;
+    }
+    rc = ble_gap_adv_rsp_set_fields(&fields);
+    if(rc != 0) ESP_LOGE(tag, "error setting scan response data; rc=%d", rc);
     return rc == 0;
 }
 
@@ -166,19 +241,8 @@ static bool set_adv_data(void) {
 static void ble_advertise(void) {
     if(!set_adv_data()) return;
 
-    // Set the scan response data (doesn't fit inside the advertisement data)
-    int rc = ble_gap_adv_rsp_set_fields(&(struct ble_hs_adv_fields){
-        .uuids128 = &gatt_svr_svc_custom_uuid,
-        .num_uuids128 = 1,
-        .uuids128_is_complete = true,
-    });
-    if(rc != 0) {
-        ESP_LOGE(tag, "error setting scan response data; rc=%d", rc);
-        return;
-    }
-
     // Begin advertising
-    rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER, &(struct ble_gap_adv_params){
+    int rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER, &(struct ble_gap_adv_params){
         // Accept connections from any device (undirected)
         .conn_mode = BLE_GAP_CONN_MODE_UND,
         // Use general discovery mode.
@@ -193,6 +257,11 @@ static void ble_advertise(void) {
 
 // The connection interval is up to the central. TODO: Asking for 15ms instead of the 30ms
 // of macOS makes it faster, but then about 1 in 10 connections stalled for seconds
+static void connection_timeout_cb(struct ble_npl_event *e) {
+    ESP_LOGW(tag, "Connected for too long");
+    ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
+}
+
 /// @brief The NimBLE host executes this callback when a GAP event occurs. The
 /// application associates a GAP event callback with each connection that forms.
 /// @param e The type of event being signalled.
@@ -209,6 +278,8 @@ static int ble_gap_event(struct ble_gap_event *e, void *arg) {
                      e->connect.status);
             if(e->connect.status == 0) {
                 is_connected = true;
+                connection = e->connect.conn_handle;
+                ble_npl_callout_reset(&connection_timeout, ble_npl_time_ms_to_ticks32(CONNECTION_TIMEOUT_MS));
             // If the connection failed, restart the advertisement
             } else {
                 ble_advertise();
@@ -223,11 +294,8 @@ static int ble_gap_event(struct ble_gap_event *e, void *arg) {
             }
             transfer_reset(&transfer);
             is_connected = false;
+            ble_npl_callout_stop(&connection_timeout);
             ble_advertise();
-            return 0;
-
-        case BLE_GAP_EVENT_ENC_CHANGE:
-            ESP_LOGI(tag, "encryption change; status=%d", e->enc_change.status);
             return 0;
 
         case BLE_GAP_EVENT_REPEAT_PAIRING: {
@@ -324,6 +392,15 @@ void ble_set_last_refresh(uint32_t unix_time) {
     if(ble_hs_synced()) set_adv_data();
 }
 
+void ble_announce_button(void) {
+    button_pressed_at = esp_timer_get_time();
+    ble_update_adv();
+}
+
+void ble_update_adv(void) {
+    if(ble_hs_synced()) set_adv_data();
+}
+
 void ble_update_error(void) {
     if(app_error_get() != advertised_error && ble_hs_synced()) set_adv_data();
 }
@@ -354,13 +431,16 @@ void ble_init(QueueHandle_t queue, uint32_t interval_ms, uint8_t battery_percent
         ESP_LOGE(tag, "Failed to init NimBLE %d", ret);
         return;
     }
+    secure_init();
+    app_error_report(ERROR_NOT_PAIRED, !secure_is_paired());
+    ble_npl_callout_init(&connection_timeout, nimble_port_get_dflt_eventq(), connection_timeout_cb, NULL);
 
     ble_hs_cfg.reset_cb = NULL;
     ble_hs_cfg.sync_cb = ble_on_sync;
     ble_hs_cfg.gatts_register_cb = gatt_svr_register;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-    // Encrypt the link and remember the keys. As there's no input on the device,
-    // it's "Just Works" pairing: it doesn't authenticate the central.
+    // Pairing isn't needed, but a proxy or a computer that paired with older firmware may
+    // still do it
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_sc = 1;

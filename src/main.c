@@ -18,10 +18,12 @@
 #include "src/core/lv_refr_private.h"
 #include "app_error.h"
 #include "battery.h"
+#include "button.h"
 #include "ble.h"
 #include "display.h"
 #include "json_pool.h"
 #include "model.h"
+#include "secure.h"
 #include "ui.h"
 
 // TODO: Using TinyUSB, an USB mass storage device should be implemented to
@@ -46,9 +48,13 @@
 #define ADV_WINDOW_MS        (5*1000)
 // After a reset, leave more time to pair
 #define ADV_WINDOW_RESET_MS  (60*1000)
+// The same without a pairing, as that takes a few steps in HA
+#define ADV_WINDOW_SETUP_MS  (10*60*1000)
+// After the button was pressed. HA collects the data first, unlike after other wake-ups
+#define ADV_WINDOW_BUTTON_MS (20*1000)
 // How long to advertise for after a refresh, to report it
 #define ADV_REFRESHED_MS     (1*1000)
-// Limit on the total awake time, in case HA doesn't disconnect
+// How much longer it may stay awake, in case HA doesn't disconnect
 #define MAX_AWAKE_MS         (120*1000)
 #define ADV_INTERVAL_MS      (APP_DEEP_SLEEP ? 100 : 250)
 
@@ -77,6 +83,8 @@ static RTC_DATA_ATTR uint8_t shown_battery;
 // Error on the screen, it has to survive too
 static RTC_DATA_ATTR uint8_t shown_error;
 static RTC_DATA_ATTR time_t last_message;
+// The QR code is on the screen instead of the data
+static RTC_DATA_ATTR bool is_setup_shown;
 // Measured before the BLE stack starts
 static uint8_t boot_battery;
 
@@ -99,6 +107,20 @@ static void show_error(void) {
         ui_set_error(error, app_error_name(error));
         ui_apply(model_get());
     }
+}
+
+static void show_setup(bool show) {
+    is_setup_shown = show;
+    if(show) {
+        char key[2*SECURE_KEY_LEN + 1];
+        secure_get_setup_key(key);
+        // For pairing with a PC, see README. Whoever has the USB cable can see the screen too
+        ESP_LOGI(tag, "Setup key: %s", key);
+        ui_show_setup(key);
+    } else {
+        ui_hide_setup();
+    }
+    display_refresh_all();
 }
 
 /// @brief Draws what has changed and refreshes those parts of the panel
@@ -174,12 +196,14 @@ static void ui_start(uint8_t battery, bool from_deep_sleep) {
     if(!from_deep_sleep) {
         shown_battery = battery;
         shown_error = app_error_get_visible();
+        is_setup_shown = !secure_is_paired();
     }
     lv_display_enable_invalidation(disp, false);
     ui_init();
     ui_set_error(shown_error, app_error_name(shown_error));
     ui_apply(model_get());
     ui_set_battery(shown_battery);
+    if(is_setup_shown) show_setup(true);
     lv_obj_update_layout(lv_screen_active());
     lv_display_enable_invalidation(disp, true);
 
@@ -228,6 +252,24 @@ static void handle_message(const char *msg, uint8_t battery) {
     render(true);
 }
 
+/// @param press What the button did. The UI must have been started
+static void handle_button(button_press_t press) {
+    if(press == BUTTON_LONG) {
+        ESP_LOGW(tag, "Forgetting the pairing");
+        secure_forget();
+        app_error_report(ERROR_NOT_PAIRED, true);
+        ble_update_adv();
+        show_setup(true);
+    } else if(secure_is_paired()) {
+        ble_announce_button();
+        return;
+    } else {
+        show_setup(!is_setup_shown);
+    }
+    show_error();
+    render(false);
+}
+
 static void deep_sleep(void) {
     ESP_LOGI(tag, "Entering deep sleep");
     ble_deinit();
@@ -237,7 +279,14 @@ static void deep_sleep(void) {
     // The ROM would print its boot messages at each wake-up
     esp_deep_sleep_disable_rom_logging();
     esp_sleep_enable_timer_wakeup(WAKEUP_PERIOD_US);
+    button_prepare_deep_sleep();
     esp_deep_sleep_start();
+}
+
+static void button_isr(void *arg) {
+    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+    xQueueSendFromISR((QueueHandle_t)arg, &(ble_event_t) { .type = BLE_EVENT_BUTTON }, &xHigherPriorityTaskWoken);
+    portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
 // LVGL's rendering needs far more stack than the default main task provides, so
@@ -246,6 +295,7 @@ static void ui_task(void *arg) {
     QueueHandle_t rx_queue = arg;
     uint8_t battery = boot_battery;
     const bool from_deep_sleep = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+    const bool from_button = from_deep_sleep && (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_EXT1));
     bool ui_started = false;
 
     // After a deep sleep the panel still shows the last data, so there's no need
@@ -258,7 +308,12 @@ static void ui_task(void *arg) {
     const uint32_t start = lv_tick_ms();
     uint32_t measured = start;
     // Time awake after which it may go back to deep sleep
-    uint32_t window = from_deep_sleep ? ADV_WINDOW_MS : ADV_WINDOW_RESET_MS;
+    uint32_t window = (from_button || !from_deep_sleep) && !secure_is_paired() ? ADV_WINDOW_SETUP_MS
+                    : from_button ? ADV_WINDOW_BUTTON_MS
+                    : from_deep_sleep ? ADV_WINDOW_MS : ADV_WINDOW_RESET_MS;
+    button_init(button_isr, rx_queue);
+    // A short press is over by now, so it can't trigger the interrupt
+    bool is_press_missed = from_button && gpio_get_level(BUTTON_GPIO) != 0;
     while(true) {
         const uint32_t since_measured = lv_tick_ms() - measured;
         uint32_t timeout = since_measured < BATTERY_PERIOD_MS ? BATTERY_PERIOD_MS - since_measured : 0;
@@ -267,19 +322,51 @@ static void ui_task(void *arg) {
             // Sleep through the window, and only poll while waiting for a disconnection
             timeout = awake < window && !ble_is_connected() ? window - awake + 1 : 100;
         }
-        char *msg;
-        if(xQueueReceive(rx_queue, &msg, pdMS_TO_TICKS(timeout))) {
+        ble_event_t event;
+        if(is_press_missed || xQueueReceive(rx_queue, &event, pdMS_TO_TICKS(timeout))) {
+            if(is_press_missed) event = (ble_event_t) { .type = BLE_EVENT_BUTTON };
             if(model_get() == NULL) load_data();
-            if(!ui_started && model_is_news(msg)) {
+            button_press_t press = BUTTON_NOTHING;
+            if(event.type == BLE_EVENT_BUTTON) press = is_press_missed ? BUTTON_SHORT : button_wait();
+            is_press_missed = false;
+
+            // After a deep sleep it's only started if there's something to draw
+            const bool is_needed = event.type == BLE_EVENT_MESSAGE ? model_is_news(event.msg)
+                                 : event.type == BLE_EVENT_PAIRED  ? is_setup_shown
+                                 : press == BUTTON_LONG || (press == BUTTON_SHORT && !secure_is_paired());
+            if(!ui_started && is_needed) {
                 ui_start(battery, true);
                 ui_started = true;
             }
-            handle_message(msg, battery);
-            free(msg);
-            // HA has nothing more to send, so only stay awake to report the refresh. After
-            // a reset leave the time to pair
-            const uint32_t reported = lv_tick_ms() - start + ADV_REFRESHED_MS;
-            window = from_deep_sleep ? reported : LV_MAX(window, reported);
+
+            switch(event.type) {
+                case BLE_EVENT_MESSAGE: {
+                    handle_message(event.msg, battery);
+                    free(event.msg);
+                    // HA has nothing more to send, so only stay awake to report the refresh.
+                    // After a reset leave the time to set it up
+                    const uint32_t reported = lv_tick_ms() - start + ADV_REFRESHED_MS;
+                    window = from_deep_sleep ? reported : LV_MAX(window, reported);
+                    break;
+                }
+                case BLE_EVENT_PAIRED:
+                    last_message = time(NULL);
+                    if(is_setup_shown) {
+                        show_setup(false);
+                        show_error();
+                        render(false);
+                    }
+                    // The data comes next
+                    window = lv_tick_ms() - start + ADV_WINDOW_RESET_MS;
+                    break;
+                case BLE_EVENT_BUTTON:
+                    if(press != BUTTON_NOTHING) {
+                        handle_button(press);
+                        window = lv_tick_ms() - start + (secure_is_paired() ? ADV_WINDOW_BUTTON_MS : ADV_WINDOW_SETUP_MS);
+                    }
+                    button_rearm();
+                    break;
+            }
         } else if(!APP_DEEP_SLEEP) {
             measured = lv_tick_ms();
             battery = battery_measure();
@@ -288,12 +375,12 @@ static void ui_task(void *arg) {
             show_error();
             render(false);
         }
-        app_error_report(ERROR_NO_DATA, time(NULL) - last_message > NO_DATA_AFTER_S);
+        app_error_report(ERROR_NO_DATA, secure_is_paired() && time(NULL) - last_message > NO_DATA_AFTER_S);
         ble_update_error();
 
         const uint32_t awake = lv_tick_ms() - start;
         if(APP_DEEP_SLEEP && uxQueueMessagesWaiting(rx_queue) == 0 &&
-           ((awake > window && !ble_is_connected()) || awake > MAX_AWAKE_MS)) {
+           ((awake > window && !ble_is_connected()) || awake > window + MAX_AWAKE_MS)) {
             if(app_error_get_visible() != shown_error) {
                 if(model_get() == NULL) load_data();
                 if(!ui_started) ui_start(battery, true);
@@ -348,11 +435,14 @@ void app_main(void) {
 
     app_error_report(ERROR_BATTERY, !battery_init(BATTERY_AVERAGE));
     boot_battery = battery_measure();
+    // The clock keeps going during a reset, but this is lost
+    if(last_message == 0) last_message = time(NULL);
 
     static StaticQueue_t rx_queue_ctrl;
-    static uint8_t rx_queue_storage[RX_QUEUE_LEN * sizeof(char*)];
-    QueueHandle_t rx_queue = xQueueCreateStatic(RX_QUEUE_LEN, sizeof(char*), rx_queue_storage, &rx_queue_ctrl);
+    static uint8_t rx_queue_storage[RX_QUEUE_LEN * sizeof(ble_event_t)];
+    QueueHandle_t rx_queue = xQueueCreateStatic(RX_QUEUE_LEN, sizeof(ble_event_t), rx_queue_storage, &rx_queue_ctrl);
 
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
     ble_init(rx_queue, ADV_INTERVAL_MS, boot_battery);
 
     static StaticTask_t ui_task_ctrl;
