@@ -1,7 +1,9 @@
 #include "battery.h"
+#include "battery_level.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 
 // The UM ProS3 senses the LiPo voltage on IO10 through a 442k/160k divider, so
@@ -18,14 +20,13 @@
 static adc_oneshot_unit_handle_t adc;
 static adc_cali_handle_t cali;
 static adc_channel_t channel;
+static uint8_t average_len;
 
-// Typical LiPo discharge curve (mV -> %) at a low load
-static const struct { uint16_t mv; uint8_t pct; } curve[] = {
-    {3300, 0}, {3500, 5}, {3600, 15}, {3700, 35}, {3800, 55},
-    {3900, 70}, {4000, 80}, {4100, 90}, {4200, 100},
-};
+// Survives the deep sleep, but not a reset
+static RTC_DATA_ATTR battery_level_t level;
 
-void battery_init(void) {
+void battery_init(uint8_t len) {
+    average_len = len;
     adc_unit_t unit;
     if(adc_oneshot_io_to_channel(BATTERY_SENSE_GPIO, &unit, &channel) != ESP_OK ||
        adc_oneshot_new_unit(&(adc_oneshot_unit_init_cfg_t){ .unit_id = unit }, &adc) != ESP_OK ||
@@ -39,27 +40,22 @@ void battery_init(void) {
     }
 }
 
-uint8_t battery_get_percent(void) {
+uint8_t battery_measure(void) {
     if(adc == NULL) return 100;
 
-    int32_t sum_mv = 0;
-    int32_t n = 0;
-    for(int i = 0; i < BATTERY_SAMPLES; i++) {
+    // The average starts with this reading, so make it a better one
+    const int samples = level.readings == 0 ? 8*BATTERY_SAMPLES : BATTERY_SAMPLES;
+    uint32_t sum_mv = 0;
+    uint32_t n = 0;
+    for(int i = 0; i < samples; i++) {
         int raw, mv;
         if(adc_oneshot_read(adc, channel, &raw) == ESP_OK && adc_cali_raw_to_voltage(cali, raw, &mv) == ESP_OK) {
             sum_mv += mv;
             n++;
         }
     }
-    if(n == 0) return 100;
+    if(n == 0) return level.readings == 0 ? 100 : level.percent;
 
-    const uint32_t vbat = (uint32_t)(sum_mv / n) * (BATTERY_R_TOP + BATTERY_R_BOTTOM) / BATTERY_R_BOTTOM;
-    if(vbat <= curve[0].mv) return 0;
-    for(size_t i = 1; i < sizeof(curve)/sizeof(curve[0]); i++) {
-        if(vbat <= curve[i].mv) {
-            const uint32_t span = curve[i].mv - curve[i-1].mv;
-            return curve[i-1].pct + (curve[i].pct - curve[i-1].pct) * (vbat - curve[i-1].mv) / span;
-        }
-    }
-    return 100;
+    const uint32_t vbat = sum_mv * (BATTERY_R_TOP + BATTERY_R_BOTTOM) / (n * BATTERY_R_BOTTOM);
+    return battery_level_update(&level, vbat, average_len);
 }

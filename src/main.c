@@ -55,8 +55,9 @@
 #define LED_PWR_EN_GPIO      (17)
 
 #define BATTERY_PERIOD_MS    (60*1000)
-// The battery's ADC reading is noisy, so don't refresh the panel for less
-#define BATTERY_STEP_PERCENT (5)
+// The readings are noisy, so they are averaged over ~1 hour. In deep sleep there's only one
+// at each wake-up, and the average covers ~8 hours
+#define BATTERY_AVERAGE      (APP_DEEP_SLEEP ? 32 : 64)
 
 // ~6KB is used
 #define UI_TASK_STACK_SIZE   (10*1024)
@@ -78,7 +79,7 @@ static uint32_t lv_tick_ms(void) {
 }
 
 static void show_battery(uint8_t percent) {
-    if(abs(percent - shown_battery) >= BATTERY_STEP_PERCENT) {
+    if(percent != shown_battery) {
         shown_battery = percent;
         ui_set_battery(percent);
     }
@@ -222,10 +223,12 @@ static void ui_task(void *arg) {
     }
 
     const uint32_t start = lv_tick_ms();
+    uint32_t measured = start;
     // Time awake after which it may go back to deep sleep
     uint32_t window = from_deep_sleep ? ADV_WINDOW_MS : ADV_WINDOW_RESET_MS;
     while(true) {
-        uint32_t timeout = BATTERY_PERIOD_MS;
+        const uint32_t since_measured = lv_tick_ms() - measured;
+        uint32_t timeout = since_measured < BATTERY_PERIOD_MS ? BATTERY_PERIOD_MS - since_measured : 0;
         if(APP_DEEP_SLEEP) {
             const uint32_t awake = lv_tick_ms() - start;
             // Sleep through the window, and only poll while waiting for a disconnection
@@ -245,7 +248,8 @@ static void ui_task(void *arg) {
             const uint32_t reported = lv_tick_ms() - start + ADV_REFRESHED_MS;
             window = from_deep_sleep ? reported : LV_MAX(window, reported);
         } else if(!APP_DEEP_SLEEP) {
-            battery = battery_get_percent();
+            measured = lv_tick_ms();
+            battery = battery_measure();
             ble_set_battery_level(battery);
             show_battery(battery);
             render(false);
@@ -288,8 +292,8 @@ void app_main(void) {
     // Held during deep sleep
     gpio_hold_dis(LED_PWR_EN_GPIO);
 
-    battery_init();
-    boot_battery = battery_get_percent();
+    battery_init(BATTERY_AVERAGE);
+    boot_battery = battery_measure();
 
     static StaticQueue_t rx_queue_ctrl;
     static uint8_t rx_queue_storage[RX_QUEUE_LEN * sizeof(char*)];

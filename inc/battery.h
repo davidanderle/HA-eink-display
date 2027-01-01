@@ -3,9 +3,11 @@
 
 #include <stdint.h>
 
-void battery_init(void);
-/// @brief Battery state of charge in percent (0-100), averaged over a few ADC 
-/// samples. Returns 100 if the ADC is not available.
-uint8_t battery_get_percent(void);
+/// @param average_len Length of the moving average, in readings
+void battery_init(uint8_t average_len);
+/// @brief Measures the battery and adds that to the moving average, so call it at
+/// regular intervals
+/// @return State of charge in percent (0-100), or 100 if the ADC is not available
+uint8_t battery_measure(void);
 
 #endif
