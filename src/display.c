@@ -37,6 +37,8 @@ static bool is_awake = false;
 // The panel has been told to refresh, see display_finish()
 static bool is_refreshing = false;
 static bool is_full_refresh_due = false;
+// The panel is being cleared, see controller_init()
+static bool is_clearing = false;
 
 static const gpio_num_t ncs = 34;
 static const gpio_num_t hrdy = 9;
@@ -93,8 +95,11 @@ static void it8951_set_ncs(bool state) {
     gpio_set_level(ncs, state);
 }
 
+// Only used while the IT8951 is busy, so there's nothing else to do than to sleep
 static void it8951_delay_ms(uint32_t ms) {
+    esp_pm_lock_release(pm_lock);
     vTaskDelay(pdMS_TO_TICKS(ms) + 1);
+    esp_pm_lock_acquire(pm_lock);
 }
 
 static SemaphoreHandle_t hrdy_semaphore;
@@ -200,6 +205,11 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         is_writing = false;
     }
     display_wake();
+    if(is_clearing) {
+        // Some of the pixels would be corrupted if they were sent meanwhile
+        is_ok = is_ok && it8951_wait_display_idle(&it8951_hdlr);
+        is_clearing = false;
+    }
     if(is_ok) {
         // The IT8951 rotates the image while it's being loaded. Each strip has to be a
         // separate image: it hung when the whole screen was sent as a single one
@@ -268,8 +278,10 @@ static bool controller_init(bool force_clear) {
     }
     if(force_clear) it8951_hdlr.state_retained = false;
     if(is_ok && !it8951_hdlr.state_retained) {
-        // It's unknown what the panel shows, so clear it to white
+        // It's unknown what the panel shows, so clear it to white. This
+        // takes ~2s, but there's the UI to build in the meantime
         is_ok = it8951_fill_rect(&it8951_hdlr, &it8951_hdlr.panel_area, IT8951_DISPLAY_MODE_INIT, 0xF);
+        is_clearing = is_ok;
     }
     // Something is about to be drawn, and going to sleep and back takes ~170ms. So
     // leave that to display_finish()
