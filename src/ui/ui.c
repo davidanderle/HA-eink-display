@@ -77,7 +77,8 @@ static void apply_day(int row, const cJSON * d) {
     }
 }
 
-// The total precipitation comes from the hourly values
+// The total precipitation comes from the hourly values. It's only left out if all of them
+// are missing, so a dry day shows 0.0mm
 static void apply_weather(const cJSON * w) {
     const cJSON * hourly_temp = get(w, "hourly_temperature");
     const cJSON * hourly_rain = get(w, "hourly_precipitation");
@@ -93,7 +94,12 @@ static void apply_weather(const cJSON * w) {
     const cJSON * chance = get(w, "precipitation_probability");
     char text[32] = "--";
     size_t len = 0;
-    if(!isnan(total)) len = snprintf(text, sizeof(text), "%ld mm", lroundf(total));
+    if(!isnan(total)) {
+        const int tenths = lroundf(total*10);
+        // There's no space for a decimal from 100mm
+        if(tenths < 1000) len = snprintf(text, sizeof(text), TENTHS_FMT "mm", TENTHS(tenths));
+        else len = snprintf(text, sizeof(text), "%dmm", (tenths + 5)/10);
+    }
     if(cJSON_IsNumber(chance)) snprintf(text + len, sizeof(text) - len, "%s%d%%", len ? ", " : "", get_rounded(chance));
     ui_set_weather(condition_to_icon(get_str(w, "condition")), text);
 }

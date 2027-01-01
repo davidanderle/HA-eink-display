@@ -1037,7 +1037,7 @@
 #define LV_FONT_MONTSERRAT_30 0
 
 /** Montserrat 32 */
-#define LV_FONT_MONTSERRAT_32 0
+#define LV_FONT_MONTSERRAT_32 1
 
 /** Montserrat 34 */
 #define LV_FONT_MONTSERRAT_34 0

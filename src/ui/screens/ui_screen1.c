@@ -148,9 +148,8 @@ static void build_weather(void) {
     weather_icon = ui_icon_create(c, UI_ICON_NONE, 76);
     lv_obj_set_pos(weather_icon, 54, 6);
     // Above the unit of the right axis
-    lv_obj_set_pos(ui_icon_create(c, UI_ICON_DROP, 32), 138, 13);
-    weather_rain = label(c, UI_FONT_MEDIUM, 172, 14, w - 172 - 8, LV_TEXT_ALIGN_LEFT);
-    single_line(weather_rain, UI_FONT_MEDIUM);
+    weather_rain = label(c, &lv_font_montserrat_32, 142, 12, w - 142 - 8, LV_TEXT_ALIGN_LEFT);
+    single_line(weather_rain, &lv_font_montserrat_32);
 }
 
 static void build_chores(void) {
