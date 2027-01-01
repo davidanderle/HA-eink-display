@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "src/core/lv_refr_private.h"
+#include "app_error.h"
 #include "battery.h"
 #include "ble.h"
 #include "display.h"
@@ -63,6 +64,8 @@
 #define UI_TASK_STACK_SIZE   (10*1024)
 // The clock starts from 1970, until a message sets it
 #define CLOCK_SET_AFTER      (1700000000)
+// HA sends everything at midnight, even if nothing has changed
+#define NO_DATA_AFTER_S      (25*60*60)
 // Received messages that wait for the UI task
 #define RX_QUEUE_LEN         (4)
 
@@ -71,6 +74,9 @@ static const char *const json_path = "/spiffs/ui_data.json";
 static lv_display_t *disp;
 // Charge on the screen. It has to survive the deep sleep, just like the image
 static RTC_DATA_ATTR uint8_t shown_battery;
+// Error on the screen, it has to survive too
+static RTC_DATA_ATTR uint8_t shown_error;
+static RTC_DATA_ATTR time_t last_message;
 // Measured before the BLE stack starts
 static uint8_t boot_battery;
 
@@ -85,19 +91,34 @@ static void show_battery(uint8_t percent) {
     }
 }
 
+/// @brief Updates the error on the screen. Drawn by the next render()
+static void show_error(void) {
+    const app_error_t error = app_error_get_visible();
+    if(error != shown_error) {
+        shown_error = error;
+        ui_set_error(error, app_error_name(error));
+        ui_apply(model_get());
+    }
+}
+
 /// @brief Draws what has changed and refreshes those parts of the panel
 /// @param save Save the data as well, while the panel is busy
 static void render(bool save) {
     lv_refr_now(disp);
     const bool is_refreshing = display_is_refreshing();
     // After a reset the panel is redrawn from this file
-    if(save && !model_save(json_path)) ESP_LOGE(tag, "Failed to save the data");
+    if(save) {
+        const bool saved = model_save(json_path);
+        if(!saved) ESP_LOGE(tag, "Failed to save the data");
+        app_error_report(ERROR_STORAGE, !saved);
+    }
     if(!display_finish() && display_recover()) {
         // The panel has been cleared, so redraw everything
         lv_obj_invalidate(lv_screen_active());
         lv_refr_now(disp);
         display_finish();
     }
+    app_error_report(ERROR_DISPLAY, !display_is_ok());
     if(!display_is_ok()) {
         ESP_LOGE(tag, "Failed to update the display");
     } else if(is_refreshing && time(NULL) > CLOCK_SET_AFTER) {
@@ -116,6 +137,7 @@ static void load_data(void) {
       .format_if_mount_failed = true
     });
     if(err != ESP_OK) ESP_LOGE(tag, "Failed to mount SPIFFS: %s", esp_err_to_name(err));
+    app_error_report(ERROR_STORAGE, err != ESP_OK);
     model_load(json_path);
 }
 
@@ -149,9 +171,13 @@ static void ui_start(uint8_t battery, bool from_deep_sleep) {
 
     // If the panel already shows the saved data, just rebuild the widgets without
     // drawing them, so that the next render() only refreshes what's new
-    if(!from_deep_sleep) shown_battery = battery;
+    if(!from_deep_sleep) {
+        shown_battery = battery;
+        shown_error = app_error_get_visible();
+    }
     lv_display_enable_invalidation(disp, false);
     ui_init();
+    ui_set_error(shown_error, app_error_name(shown_error));
     ui_apply(model_get());
     ui_set_battery(shown_battery);
     lv_obj_update_layout(lv_screen_active());
@@ -185,11 +211,18 @@ static void handle_message(const char *msg, uint8_t battery) {
 
     if(result == MODEL_INVALID) ESP_LOGE(tag, "The message is not a JSON object");
     if(timestamp > CLOCK_SET_AFTER) settimeofday(&(struct timeval) { .tv_sec = timestamp }, NULL);
+    app_error_report(ERROR_MESSAGE, result == MODEL_INVALID);
+    if(result != MODEL_INVALID) {
+        app_error_report(ERROR_RESTART, false);
+        app_error_report(ERROR_NO_DATA, false);
+        last_message = time(NULL);
+    }
     if(result != MODEL_UPDATED) return;
 
     display_wake();
     ui_apply(model_get());
     show_battery(battery);
+    show_error();
     // Partial updates leave faint ghosts behind, so refresh everything daily
     if(strcmp(before, after) != 0) display_refresh_all();
     render(true);
@@ -252,12 +285,21 @@ static void ui_task(void *arg) {
             battery = battery_measure();
             ble_set_battery_level(battery);
             show_battery(battery);
+            show_error();
             render(false);
         }
+        app_error_report(ERROR_NO_DATA, time(NULL) - last_message > NO_DATA_AFTER_S);
+        ble_update_error();
 
         const uint32_t awake = lv_tick_ms() - start;
         if(APP_DEEP_SLEEP && uxQueueMessagesWaiting(rx_queue) == 0 &&
            ((awake > window && !ble_is_connected()) || awake > MAX_AWAKE_MS)) {
+            if(app_error_get_visible() != shown_error) {
+                if(model_get() == NULL) load_data();
+                if(!ui_started) ui_start(battery, true);
+                show_error();
+                render(false);
+            }
             deep_sleep();
         }
     }
@@ -292,7 +334,19 @@ void app_main(void) {
     // Held during deep sleep
     gpio_hold_dis(LED_PWR_EN_GPIO);
 
-    battery_init(BATTERY_AVERAGE);
+    switch(esp_reset_reason()) {
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+        case ESP_RST_BROWNOUT:
+            app_error_report(ERROR_RESTART, true);
+            break;
+        default:
+            break;
+    }
+
+    app_error_report(ERROR_BATTERY, !battery_init(BATTERY_AVERAGE));
     boot_battery = battery_measure();
 
     static StaticQueue_t rx_queue_ctrl;

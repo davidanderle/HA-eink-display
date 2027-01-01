@@ -18,5 +18,7 @@ void ble_set_battery_level(uint8_t percent);
 /// @brief Reports to HA when the panel was last refreshed
 /// @param unix_time Seconds since 1970, UTC
 void ble_set_last_refresh(uint32_t unix_time);
+/// @brief Reports app_error_get() to HA, if it has changed
+void ble_update_error(void);
 
 #endif

@@ -28,7 +28,7 @@ static uint8_t average_len;
 // Survives the deep sleep, but not a reset
 static RTC_DATA_ATTR battery_level_t level;
 
-void battery_init(uint8_t len) {
+bool battery_init(uint8_t len) {
     average_len = len;
     adc_unit_t unit;
     if(adc_oneshot_io_to_channel(BATTERY_SENSE_GPIO, &unit, &channel) != ESP_OK ||
@@ -41,6 +41,7 @@ void battery_init(uint8_t len) {
         ESP_LOGE("BATT", "Failed to initialise the battery ADC");
         adc = NULL;
     }
+    return adc != NULL;
 }
 
 uint8_t battery_measure(void) {

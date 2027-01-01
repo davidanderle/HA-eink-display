@@ -75,6 +75,10 @@ void ui_set_day(int row, ui_icon_t icon, const char * temp, const char * weekday
 /// @brief Sets the events of a person in a calendar row. The first NULL ends the list
 void ui_set_events(int row, int person, const char * const titles[UI_CHIPS]);
 
+/// @brief Sets the error at the bottom of the screen. Shown by the next ui_apply()
+/// @param code 0 if there's none
+void ui_set_error(int code, const char * name);
+
 void ui_init(void);
 /// @brief Shows the data received from HA. See example_ble_data.json
 void ui_apply(const cJSON * data);

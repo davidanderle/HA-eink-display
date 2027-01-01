@@ -138,11 +138,19 @@ static void apply_consumption(const cJSON * c) {
     snprintf((buf) + len_, sizeof(buf) - len_, __VA_ARGS__); \
 } while(0)
 
-// "Updated 16:22 | Week 35 | 🎃 Away | 🐸 Home"
+static char error_text[32];
+
+void ui_set_error(int code, const char * name) {
+    if(code == 0) error_text[0] = '\0';
+    else snprintf(error_text, sizeof(error_text), "Error %d: %s", code, name);
+}
+
+// "Updated 16:22 | Error 2: transfer | Week 35 | 🎃 Away | 🐸 Home"
 static void apply_message(const cJSON * data) {
     char text[160] = "";
     const char * updated = get_str(data, "updated");
     if(updated) APPEND(text, "Updated %s", updated);
+    if(error_text[0]) APPEND(text, "%s%s", text[0] ? " | " : "", error_text);
 
     const cJSON * week = get(data, "week_number");
     if(cJSON_IsNumber(week)) APPEND(text, "%sWeek %d", text[0] ? " | " : "", cJSON_GetInt(week));

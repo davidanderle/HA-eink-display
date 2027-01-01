@@ -9,6 +9,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "services/dis/ble_svc_dis.h"
 #include "services/bas/ble_svc_bas.h"
+#include "app_error.h"
 #include "ble.h"
 #include "transfer.h"
 #include "esp_attr.h"
@@ -26,6 +27,7 @@ static uint32_t adv_interval_ms;
 static volatile bool is_connected;
 // Unix time, or 0 if it's unknown. Reported after waking up from deep sleep too
 static RTC_DATA_ATTR uint32_t last_refresh;
+static volatile uint8_t advertised_error;
 // Only accessed from the NimBLE host task
 static transfer_t transfer;
 
@@ -107,6 +109,7 @@ static int gatt_svr_chr_access_custom(uint16_t conn_handle, uint16_t attr_handle
         case TRANSFER_IN_PROGRESS:
             return 0;
         case TRANSFER_DONE:
+            app_error_report(ERROR_TRANSFER, false);
             if(!xQueueSend(rx_queue, &msg, 0)) {
                 ESP_LOGE(tag, "Failed to queue message");
                 free(msg);
@@ -116,6 +119,7 @@ static int gatt_svr_chr_access_custom(uint16_t conn_handle, uint16_t attr_handle
             return 0;
         default:
             ESP_LOGE(tag, "Invalid frame, transfer aborted");
+            app_error_report(ERROR_TRANSFER, true);
             return BLE_ATT_ERR_UNLIKELY;
     }
 }
@@ -128,12 +132,14 @@ static bool set_adv_data(void) {
     // packet ID ensures that HA's Bluetooth callback fires after each wake-up
     // (unchanged advertisements are filtered out).
     static RTC_DATA_ATTR uint8_t packet_id;
+    advertised_error = app_error_get();
     // The object IDs have to be in ascending order
     const uint8_t bthome[] = {
         BLE_UUID_BTHOME & 0xFF, BLE_UUID_BTHOME >> 8,
         0x44,               // BTHome v2, not encrypted, irregular updates
         0x00, packet_id++,
         0x01, ble_svc_bas_battery_level_get(),
+        0x09, advertised_error, // A count, as BTHome has no type for this
         0x50, last_refresh, last_refresh >> 8, last_refresh >> 16, last_refresh >> 24,
     };
     // Leave the last refresh out while it's unknown
@@ -211,6 +217,10 @@ static int ble_gap_event(struct ble_gap_event *e, void *arg) {
         
         case BLE_GAP_EVENT_DISCONNECT:
             ESP_LOGI(tag, "disconnect; reason=%d", e->disconnect.reason);
+            if(transfer.data != NULL) {
+                ESP_LOGE(tag, "Disconnected before the whole message has arrived");
+                app_error_report(ERROR_TRANSFER, true);
+            }
             transfer_reset(&transfer);
             is_connected = false;
             ble_advertise();
@@ -312,6 +322,10 @@ void ble_set_battery_level(uint8_t percent) {
 void ble_set_last_refresh(uint32_t unix_time) {
     last_refresh = unix_time;
     if(ble_hs_synced()) set_adv_data();
+}
+
+void ble_update_error(void) {
+    if(app_error_get() != advertised_error && ble_hs_synced()) set_adv_data();
 }
 
 bool ble_is_connected(void) {

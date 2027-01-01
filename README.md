@@ -73,6 +73,18 @@ The device advertises its battery level in [BTHome](https://bthome.io/) format. 
 
 It also advertises when the panel was last refreshed, which HA shows as a timestamp sensor. The display learns the time from `timestamp` in the messages (Unix time in seconds, `{{ now().timestamp() | int }}` in HA), so include it in each one. A new `timestamp` alone doesn't refresh the panel, but `updated` does, as it's on the screen.
 
+The advertisement also has an error code, as a BTHome count (0 if all is fine). It's shown at the bottom of the screen too, after the time of the update. If there are several errors, only the first one of this table is reported:
+
+| Code | Name | Meaning | Ends |
+|---|---|---|---|
+| 1 | display | The IT8951 doesn't respond. Only advertised, as it can't be shown | With the next successful refresh |
+| 2 | transfer | A message was cut off or damaged. On the screen only if it happens twice in a row | With the next complete message |
+| 3 | message | A message isn't a JSON object | With the next valid message |
+| 4 | storage | The data can't be saved, so it's lost at the next reset | Once it's saved |
+| 5 | battery | The battery can't be measured | At a reset |
+| 6 | restart | It has restarted after a crash or a voltage drop | With the next valid message |
+| 7 | no data | Nothing valid has arrived for 25 hours | With the next valid message |
+
 Pairing is "Just Works", so the link is encrypted but anyone nearby can pair.
 
 # IT8951 power
