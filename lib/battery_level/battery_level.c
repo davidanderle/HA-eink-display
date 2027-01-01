@@ -3,10 +3,11 @@
 #include <stdlib.h>
 #include "battery_level.h"
 
-// Typical LiPo discharge curve (mV -> %) at a low load
+// Typical LiPo discharge curve (mV -> %) at a low load. A full one settles just below
+// the 4.2V it's charged to
 static const struct { uint16_t mv; uint8_t percent; } curve[] = {
     {3300, 0}, {3500, 5}, {3600, 15}, {3700, 35}, {3800, 55},
-    {3900, 70}, {4000, 80}, {4100, 90}, {4200, 100},
+    {3900, 70}, {4000, 80}, {4100, 90}, {4180, 100},
 };
 #define CURVE_LEN (sizeof(curve)/sizeof(curve[0]))
 

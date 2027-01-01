@@ -11,6 +11,9 @@
 #define BATTERY_SENSE_GPIO (10)
 #define BATTERY_R_TOP      (442)
 #define BATTERY_R_BOTTOM   (160)
+// In 1/1000, as the resistors and the ADC are a few percent off. It differs per board:
+// 1000 * the voltage by a multimeter / the voltage measured here (4.18V/4.07V)
+#define BATTERY_CALIBRATION (1027)
 // Measures up to 1.25V
 #define BATTERY_ATTEN      (ADC_ATTEN_DB_2_5)
 // The noise of a single reading is ~85mV (standard deviation). The average of 16 still
@@ -56,6 +59,8 @@ uint8_t battery_measure(void) {
     }
     if(n == 0) return level.readings == 0 ? 100 : level.percent;
 
-    const uint32_t vbat = sum_mv * (BATTERY_R_TOP + BATTERY_R_BOTTOM) / (n * BATTERY_R_BOTTOM);
+    const uint32_t pin_mv_1000 = (uint64_t)sum_mv * BATTERY_CALIBRATION / n;
+    const uint32_t vbat = (uint64_t)pin_mv_1000 * (BATTERY_R_TOP + BATTERY_R_BOTTOM) / (BATTERY_R_BOTTOM * 1000);
+    ESP_LOGD("BATT", "%lu mV", (unsigned long)vbat);
     return battery_level_update(&level, vbat, average_len);
 }
