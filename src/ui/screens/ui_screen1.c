@@ -156,8 +156,8 @@ static void build_chores(void) {
     lv_obj_t * c = card(MARGIN + 388 + GAP, ROW1_Y, 540, ROW1_H, GREY_DARK);
     titled_card_header(c, 540, "Chores", UI_FONT_LARGE, 74);
     for(int i = 0; i < UI_CHORES; i++) {
-        chore_label[i] = label(c, UI_FONT_LARGE, 28, 90 + i*64, 484, LV_TEXT_ALIGN_LEFT);
-        single_line(chore_label[i], UI_FONT_LARGE);
+        chore_label[i] = label(c, UI_FONT_MEDIUM, 24, 92 + i*35, 492, LV_TEXT_ALIGN_LEFT);
+        single_line(chore_label[i], UI_FONT_MEDIUM);
     }
 }
 

@@ -10,14 +10,14 @@ extern "C" {
 #include "display.h"
 
 #define UI_FONT_LARGE (&ext_montserrat_48)
-#define UI_FONT_MEDIUM (&lv_font_montserrat_28) // ASCII only
+#define UI_FONT_MEDIUM (&ext_montserrat_28)
 
 #define UI_DAYS      (8)  // Rows of the calendar: yesterday, today, and the next days
 #define UI_PERSONS   (2)  // Event lines per day
-// Marks the events, steps and commute of each person. Must be in ext_montserrat_48
+// Marks the events, steps and commute of each person. Must be in ext_montserrat_48 and ext_emoji_28
 #define UI_PERSON_ICONS { "🎃", "🐸" }
 #define UI_CHIPS     (3)  // Event chips per person and day
-#define UI_CHORES    (3)
+#define UI_CHORES    (6)
 #define UI_ENTITY_COLS (3) // Grid of titles and values, like thermostats
 #define UI_ENTITY_ROWS (2)
 #define UI_ENTITIES  (UI_ENTITY_COLS*UI_ENTITY_ROWS)

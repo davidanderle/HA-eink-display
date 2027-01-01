@@ -77,24 +77,27 @@ static void apply_day(int row, const cJSON * d) {
     }
 }
 
-// The total precipitation comes from the hourly values. It's only left out if all of them
-// are missing, so a dry day shows 0.0mm
+// The total precipitation comes from the hourly values. It's left out if they don't cover
+// the day, as it would be too low. One may be missing: there's no such hour when the
+// summer time starts
 static void apply_weather(const cJSON * w) {
     const cJSON * hourly_temp = get(w, "hourly_temperature");
     const cJSON * hourly_rain = get(w, "hourly_precipitation");
     float temp[UI_HOURS], rain[UI_HOURS];
-    float total = NAN;
+    float total = 0;
+    int missing = 0;
     for(int i = 0; i < UI_HOURS; i++) {
         temp[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_temp, i));
         rain[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_rain, i));
-        if(!isnan(rain[i])) total = (isnan(total) ? 0 : total) + rain[i];
+        if(isnan(rain[i])) missing++;
+        else total += rain[i];
     }
     ui_day_chart_set(temp, rain);
 
     const cJSON * chance = get(w, "precipitation_probability");
     char text[32] = "--";
     size_t len = 0;
-    if(!isnan(total)) {
+    if(missing <= 1) {
         const int tenths = lroundf(total*10);
         // There's no space for a decimal from 100mm
         if(tenths < 1000) len = snprintf(text, sizeof(text), TENTHS_FMT "mm", TENTHS(tenths));
@@ -116,7 +119,7 @@ static void apply_consumption(const cJSON * c) {
     const cJSON * in = get(e, "import"), * out = get(e, "export");
     if(cJSON_IsNumber(in) && cJSON_IsNumber(out)) {
         const int exported = abs(get_tenths(out)), imported = get_tenths(in);
-        snprintf(text, sizeof(text), "-" TENTHS_FMT " kWh\n" TENTHS_FMT " kWh", TENTHS(exported), TENTHS(imported));
+        snprintf(text, sizeof(text), TENTHS_FMT " kWh\n" TENTHS_FMT " kWh", TENTHS(-exported), TENTHS(imported));
         ui_set_energy(UI_ENERGY_GRID, text);
     }
     if(cJSON_IsNumber(v = get(c, "heating"))) {
@@ -135,24 +138,19 @@ static void apply_consumption(const cJSON * c) {
     snprintf((buf) + len_, sizeof(buf) - len_, __VA_ARGS__); \
 } while(0)
 
-// "Updated 16:22 | Week 35 | Away, Home"
+// "Updated 16:22 | Week 35 | 🎃 Away | 🐸 Home"
 static void apply_message(const cJSON * data) {
     char text[160] = "";
-    const cJSON * item;
-
     const char * updated = get_str(data, "updated");
     if(updated) APPEND(text, "Updated %s", updated);
 
     const cJSON * week = get(data, "week_number");
     if(cJSON_IsNumber(week)) APPEND(text, "%sWeek %d", text[0] ? " | " : "", cJSON_GetInt(week));
 
-    const char * sep = text[0] ? " | " : "";
-    cJSON_ArrayForEach(item, get(data, "locations")) {
-        const char * place = get_str(item, "place");
-        if(place) {
-            APPEND(text, "%s%s", sep, place);
-            sep = ", ";
-        }
+    static const char * const icon[UI_PERSONS] = UI_PERSON_ICONS;
+    for(int i = 0; i < UI_PERSONS; i++) {
+        const char * place = get_str(cJSON_GetArrayItem(get(data, "locations"), i), "place");
+        if(place) APPEND(text, "%s%s %s", text[0] ? " | " : "", icon[i], place);
     }
 
     ui_set_message(text);
