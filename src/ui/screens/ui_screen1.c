@@ -31,6 +31,9 @@
 #define CHIP_TEXT_W ((LANE_W - (UI_CHIPS - 1)*CHIP_GAP)/UI_CHIPS - 2*CHIP_PAD)
 #define BAR_Y       (CAL_Y + UI_DAYS*CAL_PITCH + 20)
 #define BAR_H       (56)
+#define BATTERY_W   (120)
+// Between the outside of the battery and its fill
+#define BATTERY_PAD (13)
 
 // 4bpp panel: keep the greys at least 0x10 apart
 #define GREY_LIGHT  (0xEE)
@@ -42,6 +45,8 @@ lv_obj_t * ui_screen_main;
 
 static lv_obj_t * message_label;
 static lv_obj_t * battery_fill;
+// The same text in black, and on top of the fill in white
+static lv_obj_t * battery_label[2];
 static lv_obj_t * weather_icon;
 static lv_obj_t * weather_range;
 static lv_obj_t * weather_rain;
@@ -328,11 +333,17 @@ static void build_status_bar(void) {
     single_line(message_label, UI_FONT_MEDIUM);
 
     // Battery: outline, terminal nub and a fill proportional to the charge
-    const int32_t bw = 120, right = DISPLAY_UI_W - MARGIN;
-    lv_obj_t * body = transparent_box(ui_screen_main, right - 12 - bw, BAR_Y, bw, BAR_H);
-    outline(body, 5, 10);
+    const int32_t border = 5, pad = BATTERY_PAD - border, right = DISPLAY_UI_W - MARGIN;
+    const int32_t w = BATTERY_W - 2*BATTERY_PAD, h = BAR_H - 2*BATTERY_PAD;
+    lv_obj_t * body = transparent_box(ui_screen_main, right - 12 - BATTERY_W, BAR_Y, BATTERY_W, BAR_H);
+    outline(body, border, 10);
     box(ui_screen_main, right - 12, BAR_Y + BAR_H/2 - 13, 12, 26, 0x00, 4);
-    battery_fill = box(body, 8, 8, bw - 26, BAR_H - 26, 0x00, 4);
+    // The fill covers the black text, and cuts off the white one where it ends
+    battery_label[0] = label(body, UI_FONT_MEDIUM, pad, pad + (h - text_h)/2, w, LV_TEXT_ALIGN_CENTER);
+    battery_fill = box(body, pad, pad, w, h, 0x00, 4);
+    battery_label[1] = label(battery_fill, UI_FONT_MEDIUM, 0, (h - text_h)/2, w, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_style_text_color(battery_label[1], lv_color_white(), 0);
+    for(int i = 0; i < 2; i++) single_line(battery_label[i], UI_FONT_MEDIUM);
 }
 
 // Note: observer/subject could be used if multiple UI elements depend on a
@@ -360,7 +371,10 @@ void ui_set_message(const char * text) {
 
 void ui_set_battery(uint8_t percent) {
     percent = LV_MIN(percent, 100);
-    lv_obj_set_width(battery_fill, LV_MAX(1, (120 - 26) * percent / 100));
+    lv_obj_set_width(battery_fill, LV_MAX(1, (BATTERY_W - 2*BATTERY_PAD) * percent / 100));
+    char text[8];
+    lv_snprintf(text, sizeof(text), "%u%%", percent);
+    for(int i = 0; i < 2; i++) set_text(battery_label[i], text);
 }
 
 void ui_set_weather(ui_icon_t icon, const char * range, const char * rain) {
