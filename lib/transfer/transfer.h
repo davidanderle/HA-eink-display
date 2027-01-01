@@ -10,8 +10,9 @@
 //   DATA:  0x02 | offset (u32) | bytes...
 // DATA frames must be sent in order. A START frame restarts the transfer.
 // The first write has to be acknowledged (it triggers the pairing), and the last one
-// too, as its reply tells if the message is complete and correct. Waiting for a reply to
-// each frame in between would only make it slower.
+// too, as its reply tells if the message is complete and correct. Through an ESPHome
+// Bluetooth proxy all of them have to be, as it also replies to those that aren't, which
+// can't be told apart from the last reply.
 #define TRANSFER_VERSION     (1)
 #define TRANSFER_FRAME_START (0x01)
 #define TRANSFER_FRAME_DATA  (0x02)
