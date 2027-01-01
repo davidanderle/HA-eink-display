@@ -80,6 +80,8 @@ Pairing is "Just Works", so the link is encrypted but anyone nearby can pair.
 | STANDBY (`DISPLAY_IDLE_IN_STANDBY=1`) | Yes | Only what has changed |
 | Power cut (`DISPLAY_CUT_POWER_IN_DEEP_SLEEP=1`) | No | Clears and redraws the whole panel |
 
+After a deep sleep the IT8951 is only woken up, or powered, once a message has something new and the UI is ready to be drawn.
+
 Set `DISPLAY_PWR_EN_GPIO` to the GPIO of the 5V load switch once there's one. All three are build flags, see [display.h](inc/display.h). GxEPD2's author found that SLEEP draws more than STANDBY, so measure both.
 
 # Special character support

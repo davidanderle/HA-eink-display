@@ -44,6 +44,21 @@ void model_load(const char *path) {
     if(model == NULL) model = cJSON_CreateObject();
 }
 
+bool model_is_news(const char *json) {
+    cJSON *update = cJSON_Parse(json);
+    bool is_news = false;
+    if(cJSON_IsObject(update)) {
+        const cJSON *item;
+        cJSON_ArrayForEach(item, update) {
+            if(strcmp(item->string, "timestamp") == 0) continue;
+            const cJSON *old = cJSON_GetObjectItemCaseSensitive(model, item->string);
+            is_news = is_news || !old || !cJSON_Compare(old, item, true);
+        }
+    }
+    cJSON_Delete(update);
+    return is_news;
+}
+
 model_result_t model_merge(const char *json, int64_t *timestamp) {
     *timestamp = 0;
     cJSON *update = cJSON_Parse(json);

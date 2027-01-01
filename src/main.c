@@ -118,7 +118,10 @@ static void load_data(void) {
     model_load(json_path);
 }
 
-static void ui_start(uint8_t battery) {
+/// @brief Builds the UI from the saved data
+/// @param from_deep_sleep If the panel still shows that data, nothing is drawn. Otherwise
+/// everything is drawn by the next render(), together with the new data
+static void ui_start(uint8_t battery, bool from_deep_sleep) {
     // 1872x1404 E-Ink VB3300-KCA 4bpp display, mounted in portrait. LVGL 
     // renders in L8 into two ping-pong buffers: while one is being sent, it draws
     // the next strip into the other. display_flush() reduces them to 4bpp in place,
@@ -126,8 +129,11 @@ static void ui_start(uint8_t battery) {
     DMA_ATTR __attribute__((aligned(16))) static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE];
     static_assert(DISPLAY_DRAW_BUF_SIZE % 16 == 0, "gray4_pack() is slower if a buffer isn't aligned");
 
-    display_init();
-    load_data();
+    // After a reset the IT8951 may have to boot and clear the panel, so start with that
+    if(!from_deep_sleep) {
+        display_init();
+        load_data();
+    }
 
     lv_init();
     lv_tick_set_cb(lv_tick_ms);
@@ -142,8 +148,7 @@ static void ui_start(uint8_t battery) {
 
     // If the panel already shows the saved data, just rebuild the widgets without
     // drawing them, so that the next render() only refreshes what's new
-    const bool retained = display_is_image_retained() && esp_reset_reason() == ESP_RST_DEEPSLEEP;
-    if(!retained) shown_battery = battery;
+    if(!from_deep_sleep) shown_battery = battery;
     lv_display_enable_invalidation(disp, false);
     ui_init();
     ui_apply(model_get());
@@ -151,10 +156,15 @@ static void ui_start(uint8_t battery) {
     lv_obj_update_layout(lv_screen_active());
     lv_display_enable_invalidation(disp, true);
 
-    if(!retained) {
+    if(!from_deep_sleep) {
         lv_obj_invalidate(lv_screen_active());
         render(false);
+        return;
     }
+
+    // The IT8951 draws a lot of power, so it's only woken up now that the UI is ready
+    display_init();
+    if(!display_is_image_retained()) lv_obj_invalidate(lv_screen_active());
 }
 
 // First day of the calendar (yesterday), or an empty string
@@ -207,7 +217,7 @@ static void ui_task(void *arg) {
     // After a deep sleep the panel still shows the last data, so there's no need
     // to start the UI until there's something new to show
     if(!from_deep_sleep) {
-        ui_start(battery);
+        ui_start(battery, false);
         ui_started = true;
     }
 
@@ -223,14 +233,13 @@ static void ui_task(void *arg) {
         }
         char *msg;
         if(xQueueReceive(rx_queue, &msg, pdMS_TO_TICKS(timeout))) {
-            if(!ui_started) {
-                ui_start(battery);
+            if(model_get() == NULL) load_data();
+            if(!ui_started && model_is_news(msg)) {
+                ui_start(battery, true);
                 ui_started = true;
             }
             handle_message(msg, battery);
             free(msg);
-            // If there was nothing to draw, ui_start() has left the IT8951 awake
-            display_finish();
             // HA has nothing more to send, so only stay awake to report the refresh. After
             // a reset leave the time to pair
             const uint32_t reported = lv_tick_ms() - start + ADV_REFRESHED_MS;
