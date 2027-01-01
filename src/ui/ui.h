@@ -58,7 +58,10 @@ lv_obj_t * ui_day_chart_create(lv_obj_t * parent, int32_t w, int32_t h);
 void ui_day_chart_set(const float * temp, const float * rain);
 
 // The setters only redraw if the value has changed
+/// @brief Sets the left of the bottom line
 void ui_set_message(const char * text);
+/// @brief Sets the right of the bottom line, which is about the display itself
+void ui_set_status(const char * text);
 void ui_set_battery(uint8_t percent);
 /// @brief Sets today's weather. See ui_day_chart_set() for the chart
 /// @param rain Total and chance of precipitation

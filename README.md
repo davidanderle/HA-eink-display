@@ -73,7 +73,7 @@ The device advertises its battery level in [BTHome](https://bthome.io/) format. 
 
 It also advertises when the panel was last refreshed, which HA shows as a timestamp sensor. The display learns the time from `timestamp` in the messages (Unix time in seconds, `{{ now().timestamp() | int }}` in HA), so include it in each one. A new `timestamp` alone doesn't refresh the panel, but `updated` does, as it's on the screen.
 
-The advertisement also has an error code, as a BTHome count (0 if all is fine). It's shown at the bottom of the screen too, after the time of the update. If there are several errors, only the first one of this table is reported:
+The advertisement also has an error code, as a BTHome count (0 if all is fine). It's shown at the bottom right of the screen too, next to the time of the update. If there are several errors, only the first one of this table is reported:
 
 | Code | Name | Meaning | Ends |
 |---|---|---|---|

@@ -138,30 +138,33 @@ static void apply_consumption(const cJSON * c) {
     snprintf((buf) + len_, sizeof(buf) - len_, __VA_ARGS__); \
 } while(0)
 
-static char error_text[32];
+static int error_code;
+static const char * error_name;
 
 void ui_set_error(int code, const char * name) {
-    if(code == 0) error_text[0] = '\0';
-    else snprintf(error_text, sizeof(error_text), "Error %d: %s", code, name);
+    error_code = code;
+    error_name = name;
 }
 
-// "Updated 16:22 | Error 2: transfer | Week 35 | 🎃 Away | 🐸 Home"
-static void apply_message(const cJSON * data) {
+// "Week 35 | 🐸 Home | 🎃 Away" on the left, "Updated 16:22 | Status: OK" on the right
+static void apply_bottom_line(const cJSON * data) {
     char text[160] = "";
-    const char * updated = get_str(data, "updated");
-    if(updated) APPEND(text, "Updated %s", updated);
-    if(error_text[0]) APPEND(text, "%s%s", text[0] ? " | " : "", error_text);
-
     const cJSON * week = get(data, "week_number");
-    if(cJSON_IsNumber(week)) APPEND(text, "%sWeek %d", text[0] ? " | " : "", cJSON_GetInt(week));
+    if(cJSON_IsNumber(week)) APPEND(text, "Week %d", cJSON_GetInt(week));
 
     static const char * const icon[UI_PERSONS] = UI_PERSON_ICONS;
-    for(int i = 0; i < UI_PERSONS; i++) {
+    for(int i = UI_PERSONS - 1; i >= 0; i--) {
         const char * place = get_str(cJSON_GetArrayItem(get(data, "locations"), i), "place");
         if(place) APPEND(text, "%s%s %s", text[0] ? " | " : "", icon[i], place);
     }
-
     ui_set_message(text);
+
+    text[0] = '\0';
+    const char * updated = get_str(data, "updated");
+    if(updated) APPEND(text, "Updated %s | ", updated);
+    if(error_code) APPEND(text, "Status: %s (%d)", error_name, error_code);
+    else           APPEND(text, "Status: OK");
+    ui_set_status(text);
 }
 
 void ui_apply(const cJSON * data) {
@@ -195,5 +198,5 @@ void ui_apply(const cJSON * data) {
         ui_set_entity(i, get_str(item, "name"), value ? value : "--");
     }
 
-    apply_message(data);
+    apply_bottom_line(data);
 }

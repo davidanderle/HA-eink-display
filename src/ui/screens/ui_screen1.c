@@ -30,6 +30,7 @@
 #define BAR_Y       (CAL_Y + UI_DAYS*CAL_PITCH + 20)
 #define BAR_H       (56)
 #define BATTERY_W   (120)
+#define STATUS_W    (620) // The longest status is ~550
 // Between the outside of the battery and its fill
 #define BATTERY_PAD (13)
 
@@ -42,6 +43,7 @@
 lv_obj_t * ui_screen_main;
 
 static lv_obj_t * message_label;
+static lv_obj_t * status_label;
 static lv_obj_t * battery_fill;
 // The same text in black, and on top of the fill in white
 static lv_obj_t * battery_label[2];
@@ -317,8 +319,11 @@ static void build_calendar(void) {
 
 static void build_status_bar(void) {
     const int32_t text_h = lv_font_get_line_height(UI_FONT_MEDIUM);
-    message_label = label(ui_screen_main, UI_FONT_MEDIUM, MARGIN, BAR_Y + (BAR_H - text_h)/2, CONTENT_W - 160, LV_TEXT_ALIGN_LEFT);
+    const int32_t text_y = BAR_Y + (BAR_H - text_h)/2, text_w = CONTENT_W - 12 - BATTERY_W - 24;
+    message_label = label(ui_screen_main, UI_FONT_MEDIUM, MARGIN, text_y, text_w - STATUS_W - 20, LV_TEXT_ALIGN_LEFT);
     single_line(message_label, UI_FONT_MEDIUM);
+    status_label = label(ui_screen_main, UI_FONT_MEDIUM, MARGIN + text_w - STATUS_W, text_y, STATUS_W, LV_TEXT_ALIGN_RIGHT);
+    single_line(status_label, UI_FONT_MEDIUM);
 
     // Battery: outline, terminal nub and a fill proportional to the charge
     const int32_t border = 5, pad = BATTERY_PAD - border, right = DISPLAY_UI_W - MARGIN;
@@ -355,6 +360,10 @@ void ui_screen_main_init(void) {
 
 void ui_set_message(const char * text) {
     set_text(message_label, text);
+}
+
+void ui_set_status(const char * text) {
+    set_text(status_label, text);
 }
 
 void ui_set_battery(uint8_t percent) {
