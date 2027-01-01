@@ -106,6 +106,11 @@ then using the CJSON_API_VISIBILITY flag to "export" the same symbols the way CJ
 #define cJSON_StringIsConst 512
 
 /* The cJSON structure: */
+/* As an int64_t, but without the padding in front of it on a 32 bit processor */
+typedef int64_t cJSON_int64 __attribute__((aligned(4)));
+
+/* This takes 28 bytes on a 32 bit processor, which leaves room for the header of a
+ * json_pool block in a cache line of 32 bytes */
 typedef struct cJSON
 {
     /* next/prev allow you to walk array/object chains. Alternatively, use GetArraySize/GetArrayItem/GetObjectItem */
@@ -114,20 +119,24 @@ typedef struct cJSON
     /* An array or object item will have a child pointer pointing to a chain of the items in the array/object. */
     struct cJSON *child;
 
-    /* The type of the item, as above. */
-    int type;
-
-    /* The item's string, if type==cJSON_String  and type == cJSON_Raw */
-    char *valuestring;
-    /* The number without its decimals, limited to the range of an int */
-    int valueint;
-    /* The exact number is mantissa / 10^decimals. It has no trailing zeros, so equal
-     * numbers are always stored the same way */
-    uint8_t decimals;
-    int64_t mantissa;
-
     /* The item's name string, if this item is the child of, or is in the list of subitems of an object. */
     char *string;
+
+    /* The type of the item, as above. */
+    uint16_t type;
+
+    /* Number of decimals of the mantissa */
+    uint8_t decimals;
+
+    /* Check the type before using one of these! */
+    union
+    {
+        /* The item's string, if type==cJSON_String  and type == cJSON_Raw */
+        char *valuestring;
+        /* If type==cJSON_Number, the exact number is mantissa / 10^decimals. It has no
+         * trailing zeros, so equal numbers are always stored the same way */
+        cJSON_int64 mantissa;
+    };
 } cJSON;
 
 typedef struct cJSON_Hooks
@@ -196,6 +205,9 @@ CJSON_PUBLIC(float) cJSON_GetFloat(const cJSON * const item);
 /* Returns the number multiplied by 10^decimals and rounded, or 0 if it's not a number.
  * For example 12.36 with 1 decimal is 124. decimals must be <= 3 */
 CJSON_PUBLIC(int64_t) cJSON_GetFixed(const cJSON * const item, int decimals);
+/* Returns the number without its decimals, limited to the range of an int, or 0 if it's
+ * not a number */
+CJSON_PUBLIC(int) cJSON_GetInt(const cJSON * const item);
 
 /* These functions check the type of an item */
 CJSON_PUBLIC(cJSON_bool) cJSON_IsInvalid(const cJSON * const item);

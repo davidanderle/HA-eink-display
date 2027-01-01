@@ -126,6 +126,20 @@ CJSON_PUBLIC(int64_t) cJSON_GetFixed(const cJSON * const item, int decimals)
     #error cJSON.h and cJSON.c have different versions. Make sure that both have the same.
 #endif
 
+CJSON_PUBLIC(int) cJSON_GetInt(const cJSON * const item)
+{
+    int64_t integer = 0;
+
+    if (!cJSON_IsNumber(item))
+    {
+        return 0;
+    }
+
+    integer = (item->decimals == 0) ? item->mantissa : item->mantissa / powers_of_10[item->decimals];
+    /* use saturation in case of overflow */
+    return (integer > INT_MAX) ? INT_MAX : (integer < INT_MIN) ? INT_MIN : (int)integer;
+}
+
 CJSON_PUBLIC(const char*) cJSON_Version(void)
 {
     static char version[15];
@@ -243,6 +257,12 @@ CJSON_PUBLIC(void) cJSON_InitHooks(cJSON_Hooks* hooks)
 }
 
 /* Internal constructor. */
+/* Only these own a valuestring: numbers use the same memory */
+static cJSON_bool has_valuestring(const cJSON * const item)
+{
+    return ((item->type & (cJSON_String | cJSON_Raw)) != 0) && (item->valuestring != NULL);
+}
+
 static cJSON *cJSON_New_Item(const internal_hooks * const hooks)
 {
     cJSON* node = (cJSON*)hooks->allocate(sizeof(cJSON));
@@ -265,7 +285,7 @@ CJSON_PUBLIC(void) cJSON_Delete(cJSON *item)
         {
             cJSON_Delete(item->child);
         }
-        if (!(item->type & cJSON_IsReference) && (item->valuestring != NULL))
+        if (!(item->type & cJSON_IsReference) && has_valuestring(item))
         {
             global_hooks.deallocate(item->valuestring);
             item->valuestring = NULL;
@@ -302,12 +322,8 @@ typedef struct
 
 static void set_number(cJSON * const item, const int64_t mantissa, const int decimals)
 {
-    const int64_t integer = (decimals == 0) ? mantissa : mantissa / powers_of_10[decimals];
-
     item->mantissa = mantissa;
     item->decimals = (uint8_t)decimals;
-    /* use saturation in case of overflow */
-    item->valueint = (integer > INT_MAX) ? INT_MAX : (integer < INT_MIN) ? INT_MIN : (int)integer;
 }
 
 static cJSON_bool is_digit(const parse_buffer * const buffer, const size_t index)
@@ -1357,7 +1373,6 @@ static cJSON_bool parse_value(cJSON * const item, parse_buffer * const input_buf
     if (can_read(input_buffer, 4) && (strncmp((const char*)buffer_at_offset(input_buffer), "true", 4) == 0))
     {
         item->type = cJSON_True;
-        item->valueint = 1;
         input_buffer->offset += 4;
         return true;
     }
@@ -2678,10 +2693,12 @@ cJSON * cJSON_Duplicate_rec(const cJSON *item, size_t depth, cJSON_bool recurse)
     }
     /* Copy over all vars */
     newitem->type = item->type & (~cJSON_IsReference);
-    newitem->valueint = item->valueint;
-    newitem->mantissa = item->mantissa;
-    newitem->decimals = item->decimals;
-    if (item->valuestring)
+    if (cJSON_IsNumber(item))
+    {
+        newitem->mantissa = item->mantissa;
+        newitem->decimals = item->decimals;
+    }
+    if (has_valuestring(item))
     {
         newitem->valuestring = (char*)cJSON_strdup((unsigned char*)item->valuestring, &global_hooks);
         if (!newitem->valuestring)

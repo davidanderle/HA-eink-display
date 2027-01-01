@@ -13,7 +13,7 @@ void tearDown(void) {}
 static void check(const char *in, const char *out, int valueint) {
     cJSON *n = cJSON_Parse(in);
     TEST_ASSERT_TRUE_MESSAGE(cJSON_IsNumber(n), in);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(valueint, n->valueint, in);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(valueint, cJSON_GetInt(n), in);
     char *text = cJSON_PrintUnformatted(n);
     TEST_ASSERT_EQUAL_STRING(out, text);
     cJSON_free(text);

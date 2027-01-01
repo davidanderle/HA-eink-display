@@ -151,7 +151,7 @@ static void apply_message(const cJSON * data) {
     if(updated) APPEND(text, "Updated %s", updated);
 
     const cJSON * week = get(data, "week_number");
-    if(cJSON_IsNumber(week)) APPEND(text, "%sWeek %d", text[0] ? " | " : "", week->valueint);
+    if(cJSON_IsNumber(week)) APPEND(text, "%sWeek %d", text[0] ? " | " : "", cJSON_GetInt(week));
 
     const char * sep = text[0] ? " | " : "";
     cJSON_ArrayForEach(item, get(data, "locations")) {
@@ -178,14 +178,14 @@ void ui_apply(const cJSON * data) {
     const cJSON * steps = get(data, "steps");
     for(int i = 0; i < UI_PERSONS; i++) {
         const cJSON * s = cJSON_GetArrayItem(steps, i);
-        if(cJSON_IsNumber(s)) ui_set_steps(i, s->valueint);
+        if(cJSON_IsNumber(s)) ui_set_steps(i, cJSON_GetInt(s));
     }
 
     const cJSON * commute = get(data, "commute");
     for(int i = 0; i < UI_PERSONS; i++) {
         const cJSON * time = get(cJSON_GetArrayItem(commute, i), "time");
         char text[16] = "--";
-        if(cJSON_IsNumber(time)) snprintf(text, sizeof(text), "%d min", time->valueint);
+        if(cJSON_IsNumber(time)) snprintf(text, sizeof(text), "%d min", cJSON_GetInt(time));
         ui_set_commute(i, text);
     }
 

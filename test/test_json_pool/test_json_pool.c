@@ -29,7 +29,7 @@ void test_random(void) {
             size[i] = rand() % (rand() % 8 ? 100 : 5000);
             ptr[i] = json_pool_malloc(size[i]);
             TEST_ASSERT_NOT_NULL(ptr[i]);
-            TEST_ASSERT_EQUAL(0, (uintptr_t)ptr[i] % 8);
+            TEST_ASSERT_EQUAL(0, (uintptr_t)ptr[i] % sizeof(void*));
             for(size_t k = 0; k < size[i]; k++) ptr[i][k] = i + k;
         }
     }
