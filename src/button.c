@@ -17,14 +17,18 @@ static void button_isr(void *arg) {
     callback(arg);
 }
 
-void button_init(gpio_isr_t isr, void *arg) {
-    callback = isr;
+static void configure_pin(void) {
     gpio_hold_dis(BUTTON_GPIO);
     gpio_config(&(gpio_config_t) {
         .pin_bit_mask = 1ULL << BUTTON_GPIO,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
     });
+}
+
+void button_init(gpio_isr_t isr, void *arg) {
+    callback = isr;
+    configure_pin();
     gpio_sleep_sel_dis(BUTTON_GPIO);
     gpio_isr_handler_add(BUTTON_GPIO, button_isr, arg);
     // Sets the type of the interrupt too
@@ -52,6 +56,10 @@ void button_rearm(void) {
 }
 
 void button_prepare_deep_sleep(void) {
+    // Only works in light sleep, and it would keep the RTC peripherals powered
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+    // It may go back to sleep before button_init(). Without the pull-up it would be pressed
+    configure_pin();
     gpio_hold_en(BUTTON_GPIO); // Keeps the pull-up
     esp_sleep_enable_ext1_wakeup_io(1ULL << BUTTON_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
 }

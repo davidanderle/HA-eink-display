@@ -38,6 +38,7 @@ const char *app_error_name(app_error_t error) {
         [ERROR_RESTART]  = "restart",
         [ERROR_NO_DATA]  = "no data",
         [ERROR_NOT_PAIRED] = "not paired",
+        [ERROR_EMPTY]    = "battery empty",
     };
     return name[error];
 }

@@ -20,7 +20,8 @@ typedef struct {
 /// @brief Starts the BLE stack and advertises
 /// @param rx_queue Queue of ble_event_t
 /// @param adv_interval_ms Advertising interval
-void ble_init(QueueHandle_t rx_queue, uint32_t adv_interval_ms, uint8_t battery_percent);
+/// @param sleeps True if it only advertises for a moment, with long pauses
+void ble_init(QueueHandle_t rx_queue, uint32_t adv_interval_ms, bool sleeps, uint8_t battery_percent);
 /// @brief Must be called before deep sleep
 void ble_deinit(void);
 bool ble_is_connected(void);

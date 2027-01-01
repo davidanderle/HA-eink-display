@@ -47,7 +47,7 @@ pio run -t nobuild -t upload
 
 ## Build environments
 - `um_pros3`: always connectable, light sleeps in between. For development
-- `um_pros3_battery`: deep sleeps, and advertises for up to 5s every 15 minutes (60s after a reset). It goes back to sleep 1s after a message. While it's asleep, uploading needs the manual download mode above
+- `um_pros3_battery`: deep sleeps, and advertises for up to 5s every 15 minutes (60s after a reset). It goes back to sleep 1s after a message. While it's asleep, uploading needs the manual download mode above. If it crashes three times in a row, it sleeps for 15 minutes before it tries again, then twice as long each time, up to 12 hours. Below 3.5 V it only checks the battery, once an hour, until it's back above 3.7 V
 - `native`: runs the hardware independent tests on the PC with `pio test -e native`
 
 ESP-IDF settings are in `sdkconfig.defaults`, and those only for `um_pros3_battery` in `sdkconfig.battery`. Delete the generated `sdkconfig.um_pros3*` files after changing it.
@@ -101,6 +101,7 @@ The advertisement also has an error code, as a BTHome count (0 if all is fine). 
 | 6 | restart | It has restarted after a crash or a voltage drop | With the next valid message |
 | 7 | no data | Nothing valid has arrived for 25 hours | With the next valid message |
 | 8 | not paired | HA doesn't have the key | Once it's paired |
+| 9 | battery empty | Below 3.5 V, so `um_pros3_battery` stops waking up | Charge it. It notices that within an hour, or press `BOOT` |
 
 # IT8951 power
 | State between updates | Image kept in the IT8951 | Next update |
@@ -109,7 +110,7 @@ The advertisement also has an error code, as a BTHome count (0 if all is fine). 
 | STANDBY (`DISPLAY_IDLE_IN_STANDBY=1`) | Yes | Only what has changed |
 | Power cut (`DISPLAY_CUT_POWER_IN_DEEP_SLEEP=1`) | No | Clears and redraws the whole panel |
 
-After a deep sleep the IT8951 is only woken up, or powered, once a message has something new and the UI is ready to be drawn.
+After a deep sleep the IT8951 is only woken up, or powered, once a message has something new and the UI is ready to be drawn. The SPI pins are held low meanwhile, and `display_init()` releases them. Older firmware doesn't do that, so if it's uploaded over a sleeping `um_pros3_battery`, the display only works after a press of `RESET`.
 
 If the IT8951 loses its power in the meantime, e.g. while it's being rewired, the next update notices that, sets it up again and redraws the whole panel.
 

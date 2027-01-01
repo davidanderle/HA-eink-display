@@ -32,6 +32,10 @@ CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 # Only needed for the bootloaders of ESP-IDF 5.1 and older
 CONFIG_ESP_SYSTEM_BBPLL_RECALIB=n
 
+# Restart if a task keeps the CPU busy for 5s. It would only be logged otherwise, while the
+# battery drains
+CONFIG_ESP_TASK_WDT_PANIC=y
+
 # Logs only go to USB. Each line would block the CPU for ~5ms on the UART
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 

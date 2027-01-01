@@ -14,6 +14,11 @@
 // In 1/1000, as the resistors and the ADC are a few percent off. It differs per board:
 // 1000 * the voltage by a multimeter / the voltage measured here (4.18V/4.07V)
 #define BATTERY_CALIBRATION (1027)
+// ~5% is left at this voltage. The protection of the battery only trips at ~2.5-3V
+#define BATTERY_EMPTY_MV    (3500)
+#define BATTERY_CHARGED_MV  (3700)
+// Powered by USB, without a battery
+#define BATTERY_MISSING_MV  (2500)
 // Measures up to 1.25V
 #define BATTERY_ATTEN      (ADC_ATTEN_DB_2_5)
 // The noise of a single reading is ~85mV (standard deviation). The average of 16 still
@@ -42,6 +47,15 @@ bool battery_init(uint8_t len) {
         adc = NULL;
     }
     return adc != NULL;
+}
+
+bool battery_is_empty(bool was_empty) {
+    const uint32_t mv = level.average/256;
+    return mv > BATTERY_MISSING_MV && mv < (was_empty ? BATTERY_CHARGED_MV : BATTERY_EMPTY_MV);
+}
+
+void battery_restart(void) {
+    level = (battery_level_t){0};
 }
 
 uint8_t battery_measure(void) {

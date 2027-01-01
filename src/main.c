@@ -44,6 +44,8 @@
 #endif
 
 #define WAKEUP_PERIOD_US     (15*60*1000000ULL)
+// With an empty battery it only measures if that has been charged, which takes ~0.1s
+#define EMPTY_PERIOD_US      (60*60*1000000ULL)
 // How long to advertise for after waking up. HA has to connect in this window
 #define ADV_WINDOW_MS        (5*1000)
 // After a reset, leave more time to pair
@@ -85,6 +87,14 @@ static RTC_DATA_ATTR uint8_t shown_error;
 static RTC_DATA_ATTR time_t last_message;
 // The QR code is on the screen instead of the data
 static RTC_DATA_ATTR bool is_setup_shown;
+// The battery is empty, so it doesn't use Bluetooth or the display until it's charged
+static RTC_DATA_ATTR bool is_empty;
+// Crashes in a row. Unlike the rest, it also survives the reset after a crash
+static RTC_NOINIT_ATTR struct { uint32_t magic, count; bool in_display; } crashes;
+#define CRASHES_MAGIC        (0xC4A54E5)
+// After this many it only tries again after a deep sleep, which gets longer with each one
+#define CRASHES_TOLERATED    (2)
+#define CRASHED_SLEEP_MAX_US (12*60*60*1000000ULL)
 // Measured before the BLE stack starts
 static uint8_t boot_battery;
 
@@ -171,7 +181,9 @@ static void ui_start(uint8_t battery, bool from_deep_sleep) {
     // renders in L8 into two ping-pong buffers: while one is being sent, it draws
     // the next strip into the other. display_flush() reduces them to 4bpp in place,
     // and the controller rotates the image
-    DMA_ATTR __attribute__((aligned(16))) static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE];
+    // DMA_ATTR would make them part of the image, and loading those zeros takes 6ms at each
+    // wake-up. Static data is in the internal RAM anyway, where the DMA can reach it
+    __attribute__((aligned(16))) static uint8_t draw_buff[2][DISPLAY_DRAW_BUF_SIZE];
     static_assert(DISPLAY_DRAW_BUF_SIZE % 16 == 0, "gray4_pack() is slower if a buffer isn't aligned");
 
     // After a reset the IT8951 may have to boot and clear the panel, so start with that
@@ -241,6 +253,7 @@ static void handle_message(const char *msg, uint8_t battery) {
         app_error_report(ERROR_NO_DATA, false);
         last_message = time(NULL);
     }
+    if(result == MODEL_UNCHANGED) crashes.count = 0;
     if(result != MODEL_UPDATED) return;
 
     display_wake();
@@ -250,6 +263,8 @@ static void handle_message(const char *msg, uint8_t battery) {
     // Partial updates leave faint ghosts behind, so refresh everything daily
     if(strcmp(before, after) != 0) display_refresh_all();
     render(true);
+    // It was drawn and saved
+    crashes.count = 0;
 }
 
 /// @param press What the button did. The UI must have been started
@@ -270,17 +285,22 @@ static void handle_button(button_press_t press) {
     render(false);
 }
 
-static void deep_sleep(void) {
-    ESP_LOGI(tag, "Entering deep sleep");
-    ble_deinit();
+/// @brief Sleeps right away. Bluetooth must be off
+static void enter_deep_sleep(uint64_t period_us) {
     display_prepare_deep_sleep();
     // The pins float in deep sleep, which could turn the supply of the LED on
     gpio_hold_en(LED_PWR_EN_GPIO);
     // The ROM would print its boot messages at each wake-up
     esp_deep_sleep_disable_rom_logging();
-    esp_sleep_enable_timer_wakeup(WAKEUP_PERIOD_US);
+    esp_sleep_enable_timer_wakeup(period_us);
     button_prepare_deep_sleep();
     esp_deep_sleep_start();
+}
+
+static void deep_sleep(void) {
+    ESP_LOGI(tag, "Entering deep sleep");
+    ble_deinit();
+    enter_deep_sleep(is_empty ? EMPTY_PERIOD_US : WAKEUP_PERIOD_US);
 }
 
 static void button_isr(void *arg) {
@@ -421,6 +441,11 @@ void app_main(void) {
     // Held during deep sleep
     gpio_hold_dis(LED_PWR_EN_GPIO);
 
+    if(crashes.magic != CRASHES_MAGIC) {
+        crashes.magic = CRASHES_MAGIC;
+        crashes.count = 0;
+        crashes.in_display = false;
+    }
     switch(esp_reset_reason()) {
         case ESP_RST_PANIC:
         case ESP_RST_INT_WDT:
@@ -428,13 +453,36 @@ void app_main(void) {
         case ESP_RST_WDT:
         case ESP_RST_BROWNOUT:
             app_error_report(ERROR_RESTART, true);
+            crashes.count++;
+            if(APP_DEEP_SLEEP && crashes.count > CRASHES_TOLERATED) {
+                // Otherwise it could restart all the time, until the battery is empty
+                const uint32_t doubled = LV_MIN(crashes.count - CRASHES_TOLERATED - 1, 6);
+                ESP_LOGE(tag, "Crashed %lu times in a row", (unsigned long)crashes.count);
+                // The IT8951 would stay awake all that time. Skip it if that's what has crashed
+                if(!crashes.in_display) {
+                    crashes.in_display = true;
+                    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+                    display_init();
+                    display_finish();
+                }
+                crashes.in_display = false;
+                enter_deep_sleep(LV_MIN(WAKEUP_PERIOD_US << doubled, CRASHED_SLEEP_MAX_US));
+            }
             break;
         default:
             break;
     }
 
     app_error_report(ERROR_BATTERY, !battery_init(BATTERY_AVERAGE));
+    const bool was_empty = is_empty;
+    if(was_empty) battery_restart();
     boot_battery = battery_measure();
+    is_empty = APP_DEEP_SLEEP && battery_is_empty(was_empty);
+    // A press of the button still shows what's wrong, and tells HA
+    if(was_empty && is_empty && (esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_TIMER))) {
+        enter_deep_sleep(EMPTY_PERIOD_US);
+    }
+    app_error_report(ERROR_EMPTY, is_empty);
     // The clock keeps going during a reset, but this is lost
     if(last_message == 0) last_message = time(NULL);
 
@@ -443,7 +491,7 @@ void app_main(void) {
     QueueHandle_t rx_queue = xQueueCreateStatic(RX_QUEUE_LEN, sizeof(ble_event_t), rx_queue_storage, &rx_queue_ctrl);
 
     ESP_ERROR_CHECK(gpio_install_isr_service(0));
-    ble_init(rx_queue, ADV_INTERVAL_MS, boot_battery);
+    ble_init(rx_queue, ADV_INTERVAL_MS, APP_DEEP_SLEEP, boot_battery);
 
     static StaticTask_t ui_task_ctrl;
     static StackType_t ui_task_stack[UI_TASK_STACK_SIZE];

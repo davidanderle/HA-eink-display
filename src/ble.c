@@ -34,6 +34,7 @@ static const char *tag = "BLE";
 static uint8_t own_addr_type;
 static QueueHandle_t rx_queue;
 static uint32_t adv_interval_ms;
+static bool is_irregular;
 static volatile bool is_connected;
 // Unix time, or 0 if it's unknown. Reported after waking up from deep sleep too
 static RTC_DATA_ATTR uint32_t last_refresh;
@@ -186,9 +187,11 @@ static bool set_adv_data(void) {
     // Leave the last refresh out while it's unknown
     if(last_refresh) ADD(0x50, last_refresh, last_refresh >> 8, last_refresh >> 16, last_refresh >> 24);
 
-    // BTHome v2, irregular updates, encrypted or not
+    // BTHome v2, encrypted or not. If the updates are irregular, HA knows that it sleeps, and
+    // that it has to hurry
+    const uint8_t info = 0x40 | (is_irregular ? 0x04 : 0) | (is_paired ? 0x01 : 0);
     uint8_t bthome[3 + sizeof(objects) + SECURE_ADV_OVERHEAD] = {
-        BLE_UUID_BTHOME & 0xFF, BLE_UUID_BTHOME >> 8, is_paired ? 0x45 : 0x44
+        BLE_UUID_BTHOME & 0xFF, BLE_UUID_BTHOME >> 8, info
     };
     if(is_paired) {
         uint8_t addr[6], written[6];
@@ -415,8 +418,9 @@ void ble_deinit(void) {
     }
 }
 
-void ble_init(QueueHandle_t queue, uint32_t interval_ms, uint8_t battery_percent) {
+void ble_init(QueueHandle_t queue, uint32_t interval_ms, bool sleeps, uint8_t battery_percent) {
     rx_queue = queue;
+    is_irregular = sleeps;
     adv_interval_ms = interval_ms;
 
     esp_err_t ret = nvs_flash_init();

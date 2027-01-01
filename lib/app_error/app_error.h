@@ -16,6 +16,7 @@ typedef enum {
     ERROR_RESTART,  // It has restarted after a crash or a voltage drop. Until the next message
     ERROR_NO_DATA,  // Nothing has arrived for over a day
     ERROR_NOT_PAIRED, // HA doesn't have the key yet
+    ERROR_EMPTY,    // It only wakes up for the button now
     ERROR_COUNT,
 } app_error_t;
 

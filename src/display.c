@@ -366,6 +366,9 @@ bool display_init(void) {
         .post_cb = NULL,
         .flags = 0,
     }, &spi));
+    // They were held during deep sleep too. The bus drives them now
+    gpio_hold_dis(spi_clk);
+    gpio_hold_dis(spi_mosi);
     return controller_init(false);
 }
 
@@ -387,6 +390,14 @@ bool display_is_image_retained(void) {
 }
 
 void display_prepare_deep_sleep(void) {
+    if(spi == NULL) {
+        // It's still held, unless there was a reset. Then it would be floating
+        gpio_set_level(ncs, true);
+        gpio_config(&(gpio_config_t){
+            .pin_bit_mask = (1ULL << ncs),
+            .mode = GPIO_MODE_OUTPUT,
+        });
+    }
 #if DISPLAY_CUT_POWER_IN_DEEP_SLEEP
     // The IT8951 is still turning the panel off for ~150ms after the SLEEP command
     if(spi != NULL) it8951_wait_hrdy();
@@ -399,5 +410,15 @@ void display_prepare_deep_sleep(void) {
 #endif
     // A floating nCS could let noise through as commands
     gpio_hold_en(ncs);
+    // The inputs of the IT8951 would draw current if they were floating around the middle.
+    // If the display wasn't used since the last deep sleep, they are still held
+    gpio_set_level(spi_clk, false);
+    gpio_set_level(spi_mosi, false);
+    gpio_config(&(gpio_config_t){
+        .pin_bit_mask = (1ULL << spi_clk) | (1ULL << spi_mosi),
+        .mode = GPIO_MODE_OUTPUT,
+    });
+    gpio_hold_en(spi_clk);
+    gpio_hold_en(spi_mosi);
     gpio_deep_sleep_hold_en();
 }
