@@ -605,6 +605,14 @@ void it8951_pack_pixels(const stIT8951_ImageInfo_t *const img_info, const stRect
 /// @brief Initialises the IT8951 and optionally modifies the vcom voltage
 /// @param hdlr Pointer to the handler struct
 /// @return True if the SPI transaction succeeded, false otherwise
+bool it8951_read_state_retained(stIT8951_Handler_t *hdlr, bool *is_retained) {
+    // Packed mode is off after a power-up and is only ever enabled by it8951_init()
+    uint16_t i80cpcr = 0;
+    const bool ret = read_reg(hdlr, IT8951_REGISTER_I80CPCR, &i80cpcr);
+    *is_retained = ret && i80cpcr == 1;
+    return ret;
+}
+
 bool it8951_init(stIT8951_Handler_t *hdlr) {
     printf("Initialising IT8951...\n");
 
@@ -612,12 +620,8 @@ bool it8951_init(stIT8951_Handler_t *hdlr) {
     if(!it8951_wake(hdlr))
         goto Terminate;
 
-    // Packed mode is off after a power-up and is only ever enabled below, so it 
-    // tells if the controller has lost its state since the last init
-    uint16_t i80cpcr = 0;
-    if(!read_reg(hdlr, IT8951_REGISTER_I80CPCR, &i80cpcr))
+    if(!it8951_read_state_retained(hdlr, &hdlr->state_retained))
         goto Terminate;
-    hdlr->state_retained = (i80cpcr == 1);
 
     if(!it8951_get_device_info(hdlr, &hdlr->device_info) || 
        hdlr->device_info.panel_height == 0 || hdlr->device_info.panel_width == 0)

@@ -82,6 +82,8 @@ Pairing is "Just Works", so the link is encrypted but anyone nearby can pair.
 
 After a deep sleep the IT8951 is only woken up, or powered, once a message has something new and the UI is ready to be drawn.
 
+If the IT8951 loses its power in the meantime, e.g. while it's being rewired, the next update notices that, sets it up again and redraws the whole panel.
+
 Set `DISPLAY_PWR_EN_GPIO` to the GPIO of the 5V load switch once there's one. All three are build flags, see [display.h](inc/display.h). GxEPD2's author found that SLEEP draws more than STANDBY, so measure both.
 
 # Special character support

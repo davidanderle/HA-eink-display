@@ -264,6 +264,10 @@ typedef struct stIT8951_Handler {
 } stIT8951_Handler_t;
 
 bool it8951_init(stIT8951_Handler_t *hdlr);
+/// @brief Tells if the awake controller still has the settings of the last
+/// it8951_init(). It loses them and the frame buffer if its power is cut
+/// @return True if the SPI transaction succeeded, false otherwise
+bool it8951_read_state_retained(stIT8951_Handler_t *hdlr, /*out*/ bool *is_retained);
 bool it8951_sleep(stIT8951_Handler_t *hdlr);
 bool it8951_standby(stIT8951_Handler_t *hdlr);
 bool it8951_wake(stIT8951_Handler_t *hdlr);

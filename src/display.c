@@ -39,6 +39,8 @@ static bool is_refreshing = false;
 static bool is_full_refresh_due = false;
 // The panel is being cleared, see controller_init()
 static bool is_clearing = false;
+// It has been woken up, but it may have lost its power while it was asleep
+static bool is_check_due = false;
 
 static const gpio_num_t ncs = 34;
 static const gpio_num_t hrdy = 9;
@@ -155,10 +157,21 @@ static void controller_sleep(void) {
     set_awake(false);
 }
 
+/// @brief False if the IT8951 has lost its settings and its frame buffer, or if it
+/// doesn't respond. Either way it needs display_recover()
+static bool controller_check(void) {
+    bool is_retained;
+    if(!it8951_read_state_retained(&it8951_hdlr, &is_retained)) return false;
+    if(!is_retained) ESP_LOGW(tag, "The IT8951 has lost its power");
+    return is_retained;
+}
+
 void display_wake(void) {
     if(!is_ok || is_awake) return;
     set_awake(true);
     is_ok = it8951_wake(&it8951_hdlr);
+    // It takes a few ms to respond, so leave that to display_flush()
+    is_check_due = true;
 }
 
 void display_refresh_all(void) {
@@ -205,6 +218,10 @@ void display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
         is_writing = false;
     }
     display_wake();
+    if(is_check_due) {
+        is_ok = is_ok && controller_check();
+        is_check_due = false;
+    }
     if(is_clearing) {
         // Some of the pixels would be corrupted if they were sent meanwhile
         is_ok = is_ok && it8951_wait_display_idle(&it8951_hdlr);
@@ -263,6 +280,8 @@ bool display_finish(void) {
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
     gpio_wakeup_disable(hrdy);
 
+    // A refresh draws the most power, so a weak supply would fail during that
+    if(is_refreshing) is_ok = is_ok && controller_check();
     is_refreshing = false;
 
     controller_sleep();
