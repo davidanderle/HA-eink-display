@@ -55,7 +55,7 @@ ESP-IDF settings are in `sdkconfig.defaults`, and those only for `um_pros3_batte
 # Sending data
 The message is a JSON object, see [example_ble_data.json](example_ble_data.json). Top-level keys that are left out keep their last value, so it's enough to send what has changed. The calendar starts with yesterday, followed by today, so the sender has to move it on at midnight. The calendar `events`, `steps` and `commute` (minutes) hold one entry per person: the first is shown next to 🎃, the second next to 🐸.
 
-`weather` is about today. `hourly_temperature` (°C, line) and `hourly_precipitation` (mm, bars) hold 24 values from midnight, `null` if missing. HA's hourly forecast starts at the current hour, so the sender has to remember the earlier values. `precipitation_probability` (%) is optional. Both axes of the chart adapt to the values, but the one of the precipitation goes up to at least 4 mm.
+`weather` is about today. `hourly_temperature` (°C, line) and `hourly_precipitation` (mm, bars) hold 24 values from midnight, `null` if missing. HA's hourly forecast starts at the current hour, so the sender has to remember the earlier values. The total precipitation on the screen is the sum of the hourly values. `precipitation_probability` (%) is optional. Both axes of the chart adapt to the values, but the one of the precipitation goes up to at least 4 mm.
 
 `entities` holds 6 entries, shown row by row in a 3x2 grid. Both `name` and `value` are text, so include the unit. The columns adapt to the text, and the widest one is truncated if it doesn't all fit.
 

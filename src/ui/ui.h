@@ -61,8 +61,8 @@ void ui_day_chart_set(const float * temp, const float * rain);
 void ui_set_message(const char * text);
 void ui_set_battery(uint8_t percent);
 /// @brief Sets today's weather. See ui_day_chart_set() for the chart
-/// @param chance Of precipitation
-void ui_set_weather(ui_icon_t icon, const char * chance);
+/// @param rain Total and chance of precipitation
+void ui_set_weather(ui_icon_t icon, const char * rain);
 void ui_set_steps(int person, int32_t steps);
 /// @brief Sets how long it takes to get to work
 void ui_set_commute(int person, const char * text);

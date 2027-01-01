@@ -73,20 +73,24 @@ static void apply_day(int row, const cJSON * d) {
     }
 }
 
-// The range and the total come from the hourly values, unless they're also sent
+// The total precipitation comes from the hourly values
 static void apply_weather(const cJSON * w) {
     const cJSON * hourly_temp = get(w, "hourly_temperature");
     const cJSON * hourly_rain = get(w, "hourly_precipitation");
     float temp[UI_HOURS], rain[UI_HOURS];
+    float total = NAN;
     for(int i = 0; i < UI_HOURS; i++) {
         temp[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_temp, i));
         rain[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_rain, i));
+        if(!isnan(rain[i])) total = (isnan(total) ? 0 : total) + rain[i];
     }
     ui_day_chart_set(temp, rain);
 
     const cJSON * chance = get(w, "precipitation_probability");
-    char text[16] = "--";
-    if(cJSON_IsNumber(chance)) snprintf(text, sizeof(text), "%d%%", get_rounded(chance));
+    char text[32] = "--";
+    size_t len = 0;
+    if(!isnan(total)) len = snprintf(text, sizeof(text), "%ld mm", lroundf(total));
+    if(cJSON_IsNumber(chance)) snprintf(text + len, sizeof(text) - len, "%s%d%%", len ? ", " : "", get_rounded(chance));
     ui_set_weather(condition_to_icon(get_str(w, "condition")), text);
 }
 
