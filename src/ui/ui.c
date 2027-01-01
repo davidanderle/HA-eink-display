@@ -38,6 +38,9 @@ static ui_icon_t condition_to_icon(const char * c) {
         {"sunny", UI_ICON_SUN}, {"partlycloudy", UI_ICON_PARTLY_CLOUDY},
         {"cloudy", UI_ICON_CLOUD}, {"fog", UI_ICON_CLOUD},
         {"rainy", UI_ICON_RAIN}, {"pouring", UI_ICON_RAIN}, {"lightning-rainy", UI_ICON_RAIN},
+        {"snowy", UI_ICON_RAIN}, {"snowy-rainy", UI_ICON_RAIN}, {"hail", UI_ICON_RAIN},
+        {"lightning", UI_ICON_CLOUD}, {"windy", UI_ICON_CLOUD},
+        {"windy-variant", UI_ICON_PARTLY_CLOUDY}, {"clear-night", UI_ICON_SUN},
     };
     for(size_t i = 0; c && i < sizeof(map)/sizeof(map[0]); i++) {
         if(strcmp(c, map[i].name) == 0) return map[i].icon;
