@@ -27,8 +27,6 @@
 #define CHIP_GAP    (16)
 #define CHIP_PAD    (22)
 #define LANE_W      (CONTENT_W - CAL_EVENTS_X - 20 - PERSON_W)
-// All the chips fit in a line, even if all the titles are long
-#define CHIP_TEXT_W ((LANE_W - (UI_CHIPS - 1)*CHIP_GAP)/UI_CHIPS - 2*CHIP_PAD)
 #define BAR_Y       (CAL_Y + UI_DAYS*CAL_PITCH + 20)
 #define BAR_H       (56)
 #define BATTERY_W   (120)
@@ -276,7 +274,6 @@ static lv_obj_t * chip_create(lv_obj_t * parent, lv_obj_t ** out_label) {
     lv_obj_set_style_pad_hor(chip, CHIP_PAD, 0);
     lv_obj_t * l = lv_label_create(chip);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_max_width(l, CHIP_TEXT_W, 0);
     single_line(l, UI_FONT_LARGE);
     lv_obj_set_style_text_font(l, UI_FONT_LARGE, 0);
     lv_obj_set_style_text_color(l, lv_color_black(), 0);
@@ -418,17 +415,44 @@ void ui_set_day(int row, ui_icon_t icon, const char * temp, const char * weekday
     set_text(day[row].date, date);
 }
 
-void ui_set_event(int row, int person, int slot, const char * text) {
-    if(row < 0 || row >= UI_DAYS || person < 0 || person >= UI_PERSONS || slot < 0 || slot >= UI_CHIPS) return;
+void ui_set_events(int row, int person, const char * const titles[UI_CHIPS]) {
+    if(row < 0 || row >= UI_DAYS || person < 0 || person >= UI_PERSONS) return;
     lv_obj_t ** chips = day[row].chip[person];
-    if(text == NULL) {
-        if(chips[slot]) lv_obj_set_hidden(chips[slot], true);
-        return;
+    lv_obj_t ** labels = day[row].chip_label[person];
+
+    int count = 0;
+    int32_t width[UI_CHIPS];
+    while(count < UI_CHIPS && titles[count]) {
+        lv_point_t size;
+        lv_text_get_size(&size, titles[count], UI_FONT_LARGE, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        width[count++] = size.x;
     }
-    // The lane shows them in the order of their creation
-    for(int s = 0; s <= slot; s++) {
-        if(chips[s] == NULL) chips[s] = chip_create(day[row].lane[person], &day[row].chip_label[person][s]);
+
+    // If the titles don't all fit, only the longest ones are truncated: each title gets an
+    // equal share of the lane, and what the shorter ones don't need is for the others
+    int32_t space = LANE_W - count*2*CHIP_PAD - (count - 1)*CHIP_GAP;
+    int32_t limit = LV_COORD_MAX;
+    bool fits[UI_CHIPS] = {0};
+    for(int left = count; left > 0;) {
+        limit = space/left;
+        const int before = left;
+        for(int s = 0; s < count; s++) {
+            if(fits[s] || width[s] > limit) continue;
+            fits[s] = true;
+            space -= width[s];
+            left--;
+        }
+        if(left == before) break;
     }
-    set_text(day[row].chip_label[person][slot], text);
-    lv_obj_set_hidden(chips[slot], false);
+
+    for(int s = 0; s < UI_CHIPS; s++) {
+        if(s >= count) {
+            if(chips[s]) lv_obj_set_hidden(chips[s], true);
+            continue;
+        }
+        if(chips[s] == NULL) chips[s] = chip_create(day[row].lane[person], &labels[s]);
+        lv_obj_set_width(labels[s], fits[s] ? width[s] : limit);
+        set_text(labels[s], titles[s]);
+        lv_obj_set_hidden(chips[s], false);
+    }
 }

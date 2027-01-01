@@ -64,15 +64,16 @@ static void apply_day(int row, const cJSON * d) {
     for(int p = 0; p < UI_PERSONS; p++) {
         const cJSON * events = cJSON_GetArrayItem(get(d, "events"), p);
         const int count = cJSON_GetArraySize(events);
+        const char * titles[UI_CHIPS];
+        char more[16];
         for(int s = 0; s < UI_CHIPS; s++) {
-            const char * title = get_str(cJSON_GetArrayItem(events, s), "title");
-            char more[16];
-            if(s == UI_CHIPS - 1 && count > UI_CHIPS) {
-                snprintf(more, sizeof(more), "+%d", count - s);
-                title = more;
-            }
-            ui_set_event(row, p, s, title);
+            titles[s] = get_str(cJSON_GetArrayItem(events, s), "title");
         }
+        if(count > UI_CHIPS) {
+            snprintf(more, sizeof(more), "+%d", count - (UI_CHIPS - 1));
+            titles[UI_CHIPS - 1] = more;
+        }
+        ui_set_events(row, p, titles);
     }
 }
 

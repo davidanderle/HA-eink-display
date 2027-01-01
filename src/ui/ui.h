@@ -72,8 +72,8 @@ void ui_set_energy(ui_energy_t node, const char * text);
 void ui_set_entity(int index, const char * name, const char * value);
 /// @brief Sets a calendar row (0 is yesterday, 1 is today)
 void ui_set_day(int row, ui_icon_t icon, const char * temp, const char * weekday, const char * date);
-/// @brief Sets an event chip of a calendar row. A NULL text hides the chip
-void ui_set_event(int row, int person, int slot, const char * text);
+/// @brief Sets the events of a person in a calendar row. The first NULL ends the list
+void ui_set_events(int row, int person, const char * const titles[UI_CHIPS]);
 
 void ui_init(void);
 /// @brief Shows the data received from HA. See example_ble_data.json
