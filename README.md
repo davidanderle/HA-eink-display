@@ -110,6 +110,8 @@ The advertisement also has an error code, as a BTHome count (0 if all is fine). 
 | STANDBY (`DISPLAY_IDLE_IN_STANDBY=1`) | Yes | Only what has changed |
 | Power cut (`DISPLAY_CUT_POWER_IN_DEEP_SLEEP=1`) | No | Clears and redraws the whole panel |
 
+If the ESP32 restarts while it's sending an image, the IT8951 hangs and keeps HRDY low. `it8951_init()` notices that after 3 s, releases it and redraws the whole screen.
+
 After a deep sleep the IT8951 is only woken up, or powered, once a message has something new and the UI is ready to be drawn. The SPI pins are held low meanwhile, and `display_init()` releases them. Older firmware doesn't do that, so if it's uploaded over a sleeping `um_pros3_battery`, the display only works after a press of `RESET`.
 
 If the IT8951 loses its power in the meantime, e.g. while it's being rewired, the next update notices that, sets it up again and redraws the whole panel.

@@ -307,6 +307,128 @@ static void test_rectangle_union(void) {
     TEST_ASSERT_EQUAL_MEMORY(&a, &r, sizeof(r));
 }
 
+// A simple model of a controller that hangs. It's based on what was seen on the board, but
+// it's not proof that the real one behaves like this
+static struct {
+    enum { SIM_IDLE, SIM_IMAGE, SIM_REPLY, SIM_DEAD } state; // What it's waiting for
+    bool is_command, is_read, is_first;
+    uint16_t reply[24];
+    int reply_len, reply_pos;
+    int skip; // Dummy word in front of a reply
+    uint16_t regs[0x1300/2];
+    uint16_t last_command;
+    int transfers;
+    bool is_image_info_due;
+    bool is_loader_broken; // The next rotated image hangs it, but another one repairs it
+} sim;
+
+static void sim_command(uint16_t cmd) {
+    sim.last_command = cmd;
+    sim.is_image_info_due = cmd == IT8951_COMMAND_LD_IMG_AREA;
+    if(cmd == IT8951_COMMAND_LD_IMG_END && sim.state == SIM_IMAGE) {
+        sim.state = SIM_IDLE;
+        sim.is_loader_broken = true;
+    }
+    if(sim.state != SIM_IDLE) return;
+    if(cmd == IT8951_COMMAND_GET_DEV_INFO) {
+        memset(sim.reply, 0, sizeof(sim.reply));
+        sim.reply[0] = 1872;
+        sim.reply[1] = 1404;
+        sim.reply_len = 20;
+        sim.reply_pos = 0;
+    }
+}
+static bool sim_transcieve(const void *tx, void *rx, size_t len) {
+    TEST_ASSERT_FALSE(ncs);
+    if(len != 2) {
+        // Only the pixels are sent at once
+        TEST_ASSERT_EQUAL(IT8951_COMMAND_LD_IMG_AREA, sim.last_command);
+        TEST_ASSERT_FALSE(sim.is_command || sim.is_read);
+        return true;
+    }
+    const uint16_t word = __builtin_bswap16(*(const uint16_t*)tx);
+    uint16_t out = 0;
+    sim.transfers++;
+    if(sim.is_first) {
+        sim.is_first = false;
+        sim.is_command = word == IT8951_SPI_PREAMBLE_COMMAND;
+        sim.is_read = word == IT8951_SPI_PREAMBLE_READ_DATA;
+        sim.skip = 1;
+    } else if(sim.is_command) {
+        sim_command(word);
+    } else if(sim.is_read) {
+        // Reading alone wasn't enough on the board
+        if(sim.state == SIM_REPLY && sim.last_command == IT8951_COMMAND_GET_DEV_INFO) sim.state = SIM_IDLE;
+        if(sim.skip > 0) sim.skip--;
+        else if(sim.reply_pos < sim.reply_len) out = sim.reply[sim.reply_pos++];
+    } else if(sim.last_command == IT8951_COMMAND_LD_IMG_AREA && sim.is_image_info_due) {
+        sim.is_image_info_due = false;
+        if((word & 0b11) == IT8951_ROTATION_MODE_0) sim.is_loader_broken = false;
+        else if(sim.is_loader_broken) sim.state = SIM_IMAGE;
+    } else if(sim.last_command == IT8951_COMMAND_REG_RD) {
+        sim.reply[0] = sim.regs[word/2];
+        sim.reply_len = 1;
+        sim.reply_pos = 0;
+    } else if(sim.last_command == IT8951_COMMAND_CMD_VCOM) {
+        sim.reply[0] = 1580;
+        sim.reply_len = 1;
+        sim.reply_pos = 0;
+    }
+    if(rx) *(uint16_t*)rx = __builtin_bswap16(out);
+    return true;
+}
+static void sim_set_ncs(bool state) {
+    ncs = state;
+    sim.is_first = true;
+}
+static bool sim_get_hrdy(void) {
+    return sim.state == SIM_IDLE;
+}
+static uint32_t sim_ms;
+static void sim_delay_ms(uint32_t ms) {
+    sim_ms += ms;
+}
+
+void test_release(void) {
+    stIT8951_Handler_t h = {
+        .spi_transcieve = sim_transcieve, .set_ncs = sim_set_ncs, .wait_hrdy = sim_get_hrdy,
+        .get_hrdy = sim_get_hrdy, .delay_ms = sim_delay_ms, .vcom_mv = INT_MAX,
+    };
+    for(int state = SIM_IDLE; state <= SIM_DEAD; state++) {
+        memset(&sim, 0, sizeof(sim));
+        sim.state = state;
+        sim.regs[IT8951_REGISTER_I80CPCR/2] = 1; // It has kept its power
+        sim_ms = 0;
+        TEST_ASSERT_EQUAL(state != SIM_DEAD, it8951_init(&h));
+        TEST_ASSERT_TRUE(ncs);
+        // Only an image that can't be damaged may be kept
+        if(state != SIM_DEAD) TEST_ASSERT_EQUAL(state == SIM_IDLE, h.state_retained);
+        // It has to give up soon, as the battery drains meanwhile
+        TEST_ASSERT_LESS_THAN(700, sim_ms);
+        if(state == SIM_DEAD) continue;
+        // The images of the UI are rotated
+        const stIT8951_ImageInfo_t info = {.rotation = IT8951_ROTATION_MODE_90, .bpp = IT8951_COLOR_DEPTH_BPP_4BIT};
+        TEST_ASSERT_TRUE(it8951_write_packed_pixels(&h, &info, &(stRectangle_t){0, 0, 8, 8}, (uint8_t[32]){0}, 64));
+    }
+
+    // The rest of a long reply isn't taken for the next one
+    memset(&sim, 0, sizeof(sim));
+    sim.state = SIM_REPLY;
+    for(int i = 0; i < 20; i++) sim.reply[i] = 0x1111*(i % 15 + 1);
+    sim.reply_len = 20;
+    sim.reply_pos = 6;
+    TEST_ASSERT_TRUE(it8951_init(&h));
+    TEST_ASSERT_EQUAL(1872, h.panel_area.width);
+    TEST_ASSERT_EQUAL(1404, h.panel_area.height);
+
+    // Without the function it's just as before
+    memset(&sim, 0, sizeof(sim));
+    sim.state = SIM_IMAGE;
+    h.get_hrdy = NULL;
+    TEST_ASSERT_FALSE(it8951_init(&h));
+    TEST_ASSERT_EQUAL(0, sim.transfers);
+}
+
 static int run_tests(void) {
     UNITY_BEGIN();
 
@@ -315,6 +437,7 @@ static int run_tests(void) {
     RUN_TEST(test_read_data_multiple_args);
     RUN_TEST(test_hrdy_timeout);
     RUN_TEST(test_background_write);
+    RUN_TEST(test_release);
     RUN_TEST(test_rotated_bounds);
     RUN_TEST(test_rectangle_union);
     RUN_TEST(test_pack_pixels_multiple_args);

@@ -613,15 +613,93 @@ bool it8951_read_state_retained(stIT8951_Handler_t *hdlr, bool *is_retained) {
     return ret;
 }
 
+/// @brief Sends 2 words, even if HRDY is low
+static void send_blindly(stIT8951_Handler_t *hdlr, eIT8951_SpiPreamble_t preamble, uint16_t word) {
+    const uint16_t txdata[] = {__builtin_bswap16(preamble), __builtin_bswap16(word)};
+    uint16_t rxdata;
+    hdlr->set_ncs(0);
+    hdlr->spi_transcieve(&txdata[0], &rxdata, sizeof(rxdata));
+    hdlr->delay_ms(1);
+    hdlr->spi_transcieve(&txdata[1], &rxdata, sizeof(rxdata));
+    hdlr->set_ncs(1);
+}
+
+static bool poll_hrdy(stIT8951_Handler_t *hdlr, uint32_t timeout_ms) {
+    for(uint32_t t = 0; !hdlr->get_hrdy(); t++) {
+        if(t == timeout_ms) return false;
+        hdlr->delay_ms(1);
+    }
+    return true;
+}
+
+bool it8951_release(stIT8951_Handler_t *hdlr) {
+    if(hdlr->get_hrdy == NULL) return false;
+
+    // This order has ended each of the 6 hangs that were provoked on the board: 4 with the
+    // end of an image, and 2 with the read at the end. Without the commands in between, the
+    // read alone didn't. TODO: It's unknown which of them it takes
+    static const struct { eIT8951_SpiPreamble_t preamble; uint16_t word; } attempts[] = {
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_SYS_RUN},
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_LD_IMG_END},
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_STANDBY},
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_SYS_RUN},
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_SLEEP},
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_SYS_RUN},
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_REG_RD},
+        {IT8951_SPI_PREAMBLE_COMMAND,   IT8951_COMMAND_GET_DEV_INFO},
+        {IT8951_SPI_PREAMBLE_READ_DATA, 0},
+    };
+    const uint32_t rounds = 2, timeout_ms = 30;
+    bool is_released = hdlr->get_hrdy();
+    for(uint32_t i = 0; i < rounds*ARRAY_LENGTH(attempts) && !is_released; i++) {
+        const uint32_t a = i % ARRAY_LENGTH(attempts);
+        send_blindly(hdlr, attempts[a].preamble, attempts[a].word);
+        is_released = poll_hrdy(hdlr, timeout_ms);
+    }
+    // An unpowered one ignores them all
+    if(!is_released) return false;
+
+    // Read the rest of the reply, if there's one. Otherwise the words have no meaning
+    uint16_t txdata = __builtin_bswap16(IT8951_SPI_PREAMBLE_READ_DATA), rxdata;
+    hdlr->set_ncs(0);
+    for(uint32_t i = 0; i < 64 && poll_hrdy(hdlr, timeout_ms); i++) {
+        hdlr->spi_transcieve(&txdata, &rxdata, sizeof(txdata));
+        txdata = 0;
+    }
+    hdlr->set_ncs(1);
+    return poll_hrdy(hdlr, timeout_ms);
+}
+
+/// @brief Loads a few white pixels without rotating them, into the corner of the panel
+static bool load_small_image(stIT8951_Handler_t *hdlr) {
+    static const stIT8951_ImageInfo_t img_info = {
+        .rotation = IT8951_ROTATION_MODE_0,
+        .bpp = IT8951_COLOR_DEPTH_BPP_4BIT,
+        .endianness = IT8951_ENDIANNESS_BIG,
+    };
+    // In the internal RAM, as it may be sent by DMA
+    static uint8_t pixels[32];
+    memset(pixels, 0xFF, sizeof(pixels));
+    return it8951_write_packed_pixels(hdlr, &img_info, &(stRectangle_t){0, 0, 8, 8}, pixels, 2*sizeof(pixels));
+}
+
 bool it8951_init(stIT8951_Handler_t *hdlr) {
     printf("Initialising IT8951...\n");
 
     // The controller may still be asleep if only the host was reset
-    if(!it8951_wake(hdlr))
-        goto Terminate;
+    bool was_hung = false;
+    if(!it8951_wake(hdlr)) {
+        was_hung = it8951_release(hdlr);
+        printf("The IT8951 %s\n", was_hung ? "was hanging" : "doesn't respond");
+        if(!was_hung || !it8951_wake(hdlr))
+            goto Terminate;
+    }
 
     if(!it8951_read_state_retained(hdlr, &hdlr->state_retained))
         goto Terminate;
+    // Part of an image may be missing from the frame buffer
+    if(was_hung)
+        hdlr->state_retained = false;
 
     if(!it8951_get_device_info(hdlr, &hdlr->device_info) || 
        hdlr->device_info.panel_height == 0 || hdlr->device_info.panel_width == 0)
@@ -642,6 +720,10 @@ bool it8951_init(stIT8951_Handler_t *hdlr) {
         .width  = hdlr->device_info.panel_width,
         .height = hdlr->device_info.panel_height
     };
+    // The registers work after a release, but the next rotated image would hang it again
+    // (0 of 3 recovered without this on the board, and 6 of 6 with it)
+    if(was_hung && !load_small_image(hdlr))
+        goto Terminate;
 
     int32_t rxvcom_mv = 0; 
     if(!it8951_get_vcom(hdlr, &rxvcom_mv))

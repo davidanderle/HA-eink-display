@@ -19,6 +19,7 @@ static bool it8951_write_end(void);
 static void it8951_delay_ms(uint32_t ms);
 static void it8951_set_ncs(bool state);
 static bool it8951_wait_hrdy(void);
+static bool it8951_get_hrdy(void);
 
 static stIT8951_Handler_t it8951_hdlr = {
     .spi_transcieve  = it8951_transcieve,
@@ -26,6 +27,7 @@ static stIT8951_Handler_t it8951_hdlr = {
     .spi_write_end   = it8951_write_end,
     .set_ncs         = it8951_set_ncs,
     .wait_hrdy       = it8951_wait_hrdy,
+    .get_hrdy        = it8951_get_hrdy,
     .delay_ms        = it8951_delay_ms,
     .vcom_mv         = DISPLAY_VCOM_MV,
 };
@@ -116,6 +118,10 @@ static void hrdy_isr(void *arg) {
 
 // Covers the boot of the IT8951 too
 #define HRDY_TIMEOUT_MS (3000)
+
+static bool it8951_get_hrdy(void) {
+    return gpio_get_level(hrdy) != 0;
+}
 
 static bool it8951_wait_hrdy(void) {
     if(gpio_get_level(hrdy) != 0) return true;

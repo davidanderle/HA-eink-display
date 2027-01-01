@@ -248,6 +248,9 @@ typedef struct stIT8951_Handler {
     /// @brief Pointer to the function that waits for the HRDY GPIO to be high.
     /// Must return false if the IT8951 is not ready within a sensible timeout
     bool (*wait_hrdy)(void);
+    /// @brief Optional pointer to the function that returns the level of HRDY. It's needed
+    /// to release a controller that hangs, see it8951_release()
+    bool (*get_hrdy)(void);
     /// @brief Pointer to a function that blocks for at least the given time
     void (*delay_ms)(uint32_t ms);
     /// @brief VCOM voltage level in mV. Usually its a negative value. Set to 
@@ -264,6 +267,11 @@ typedef struct stIT8951_Handler {
 } stIT8951_Handler_t;
 
 bool it8951_init(stIT8951_Handler_t *hdlr);
+/// @brief If the host was reset in the middle of a transfer, the controller may keep HRDY
+/// low forever, as it's waiting for the rest. This ends the transfer without waiting for
+/// HRDY, so only call it after a timeout. it8951_init() does it by itself
+/// @return True if HRDY is high. The frame buffer may be damaged, so redraw everything
+bool it8951_release(stIT8951_Handler_t *hdlr);
 /// @brief Tells if the awake controller still has the settings of the last
 /// it8951_init(). It loses them and the frame buffer if its power is cut
 /// @return True if the SPI transaction succeeded, false otherwise
