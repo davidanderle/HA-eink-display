@@ -48,8 +48,7 @@ static lv_obj_t * battery_fill;
 // The same text in black, and on top of the fill in white
 static lv_obj_t * battery_label[2];
 static lv_obj_t * weather_icon;
-static lv_obj_t * weather_range;
-static lv_obj_t * weather_rain;
+static lv_obj_t * weather_chance;
 static const char * const person_icon[UI_PERSONS] = UI_PERSON_ICONS;
 static lv_obj_t * steps_label[UI_PERSONS];
 static lv_obj_t * commute_label[UI_PERSONS];
@@ -143,24 +142,16 @@ static void titled_card_header(lv_obj_t * card, int32_t w, const char * title, c
     box(card, 24, y_line, w - 48, 6, GREY_LINE, 3);
 }
 
-// Today's weather: temperature range, precipitation and an hourly chart of both
+// Today's weather: the chance of precipitation, and an hourly chart
 static void build_weather(void) {
-    lv_obj_t * c = card(MARGIN, ROW1_Y, 388, ROW1_H, GREY_LIGHT);
-    weather_icon = ui_icon_create(c, UI_ICON_NONE, 88);
-    lv_obj_set_pos(weather_icon, 16, 12);
-    weather_range = label(c, UI_FONT_LARGE, 116, 6, 268, LV_TEXT_ALIGN_LEFT);
-    single_line(weather_range, UI_FONT_LARGE);
-    lv_obj_set_pos(ui_icon_create(c, UI_ICON_DROP, 36), 112, 66);
-    weather_rain = label(c, UI_FONT_MEDIUM, 154, 70, 230, LV_TEXT_ALIGN_LEFT);
-    single_line(weather_rain, UI_FONT_MEDIUM);
-
-    const int32_t pitch = 14, w = UI_HOURS*pitch, x = (388 - w)/2, y = 114, h = 156;
-    for(int hour = 6; hour < UI_HOURS; hour += 6) box(c, x + hour*pitch - 1, y, 2, h, 0xBB, 0);
-    lv_obj_set_pos(ui_day_chart_create(c, w, h), x, y);
-    for(int hour = 0; hour <= UI_HOURS; hour += 6) {
-        lv_obj_t * l = label(c, UI_FONT_MEDIUM, x + hour*pitch - 25, y + h + 6, 50, LV_TEXT_ALIGN_CENTER);
-        lv_label_set_text_fmt(l, "%d", hour);
-    }
+    const int32_t w = 388;
+    lv_obj_t * c = card(MARGIN, ROW1_Y, w, ROW1_H, GREY_LIGHT);
+    lv_obj_set_pos(ui_day_chart_create(c, w - 8, ROW1_H - 52), 4, 48);
+    weather_icon = ui_icon_create(c, UI_ICON_NONE, 76);
+    lv_obj_set_pos(weather_icon, 68, 6);
+    lv_obj_set_pos(ui_icon_create(c, UI_ICON_DROP, 36), 154, 24);
+    weather_chance = label(c, UI_FONT_LARGE, 192, 12, 130, LV_TEXT_ALIGN_LEFT);
+    single_line(weather_chance, UI_FONT_LARGE);
 }
 
 static void build_chores(void) {
@@ -377,10 +368,9 @@ void ui_set_battery(uint8_t percent) {
     for(int i = 0; i < 2; i++) set_text(battery_label[i], text);
 }
 
-void ui_set_weather(ui_icon_t icon, const char * range, const char * rain) {
+void ui_set_weather(ui_icon_t icon, const char * chance) {
     ui_icon_set(weather_icon, icon);
-    set_text(weather_range, range);
-    set_text(weather_rain, rain);
+    set_text(weather_chance, chance);
 }
 
 void ui_set_steps(int person, int32_t steps) {

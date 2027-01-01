@@ -78,37 +78,16 @@ static void apply_weather(const cJSON * w) {
     const cJSON * hourly_temp = get(w, "hourly_temperature");
     const cJSON * hourly_rain = get(w, "hourly_precipitation");
     float temp[UI_HOURS], rain[UI_HOURS];
-    float low = NAN, high = NAN, total = NAN;
     for(int i = 0; i < UI_HOURS; i++) {
         temp[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_temp, i));
         rain[i] = cJSON_GetFloat(cJSON_GetArrayItem(hourly_rain, i));
-        // fminf() and fmaxf() ignore NAN
-        low = fminf(low, temp[i]);
-        high = fmaxf(high, temp[i]);
-        if(!isnan(rain[i])) total = (isnan(total) ? 0 : total) + rain[i];
     }
-    const float sent_low = cJSON_GetFloat(get(w, "low")), sent_high = cJSON_GetFloat(get(w, "high"));
-    const float sent_total = cJSON_GetFloat(get(w, "precipitation"));
-    if(!isnan(sent_low)) low = sent_low;
-    if(!isnan(sent_high)) high = sent_high;
-    if(!isnan(sent_total)) total = sent_total;
-
-    char range[32] = "--", text[32] = "--";
-    if(!isnan(low) && !isnan(high)) {
-        snprintf(range, sizeof(range), "%ld / %ld\xC2\xB0""C", lroundf(low), lroundf(high));
-    }
-    const cJSON * chance = get(w, "precipitation_probability");
-    const int tenths = isnan(total) ? 0 : lroundf(total*10);
-    if(!isnan(total) && cJSON_IsNumber(chance)) {
-        snprintf(text, sizeof(text), TENTHS_FMT " mm, %d%%", TENTHS(tenths), get_rounded(chance));
-    } else if(!isnan(total)) {
-        snprintf(text, sizeof(text), TENTHS_FMT " mm", TENTHS(tenths));
-    } else if(cJSON_IsNumber(chance)) {
-        snprintf(text, sizeof(text), "%d%%", get_rounded(chance));
-    }
-
-    ui_set_weather(condition_to_icon(get_str(w, "condition")), range, text);
     ui_day_chart_set(temp, rain);
+
+    const cJSON * chance = get(w, "precipitation_probability");
+    char text[16] = "--";
+    if(cJSON_IsNumber(chance)) snprintf(text, sizeof(text), "%d%%", get_rounded(chance));
+    ui_set_weather(condition_to_icon(get_str(w, "condition")), text);
 }
 
 static void apply_consumption(const cJSON * c) {
