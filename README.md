@@ -85,7 +85,7 @@ This pairs the display with the PC instead of HA, and prints the key to use from
 
 The messages are encrypted with AES-256-GCM, see [secure.h](inc/secure.h). Each has a counter that must be higher than the last one, so a recorded message can't be sent again. The reply to the last frame is the ATT error 0x81 if the key is wrong, and 0x82 if the counter is too low.
 
-The device advertises its battery level in [BTHome](https://bthome.io/) format. Each wake-up changes the packet ID, or the counter if it's encrypted, which can trigger HA to connect if it has new data. A short press of `BOOT` is advertised as a button event for 10 s.
+The device advertises its battery level in [BTHome](https://bthome.io/) format. Each wake-up changes the packet ID, or the counter if it's encrypted, which can trigger HA to connect if it has new data. A short press of `BOOT` is advertised as a button event for 10 s. The percentage on the screen only changes together with the data, as it isn't worth a refresh of its own.
 
 It also advertises when the panel was last refreshed, which HA shows as a timestamp sensor. The display learns the time from `timestamp` in the messages (Unix time in seconds, `{{ now().timestamp() | int }}` in HA), so include it in each one. A new `timestamp` alone doesn't refresh the panel, but `updated` does, as it's on the screen.
 

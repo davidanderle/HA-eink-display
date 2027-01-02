@@ -102,6 +102,9 @@ static uint32_t lv_tick_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+/// @brief Updates the battery on the screen. It isn't worth a refresh of its own, and it would
+/// draw during HA's quiet hours too, so only call it if something else is drawn. HA gets it
+/// from the advertisements
 static void show_battery(uint8_t percent) {
     if(percent != shown_battery) {
         shown_battery = percent;
@@ -391,7 +394,6 @@ static void ui_task(void *arg) {
             measured = lv_tick_ms();
             battery = battery_measure();
             ble_set_battery_level(battery);
-            show_battery(battery);
             show_error();
             render(false);
         }
